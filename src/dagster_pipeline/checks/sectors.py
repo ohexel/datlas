@@ -16,7 +16,7 @@ from src.dagster_pipeline.assets.sectors import (
 from src.ingestion.contract import (
     BA_REGIONALREPORT_CONTRACT,
     BA_WZ_HEFT_CONTRACT,
-    GEOGRAPHY_VERSION,
+    CENSUS_GEOGRAPHY_VERSION,
     LAND_DIVISIONS,
     MAX_UNASSIGNED_SHARE,
     SECTOR_SOURCE_DISCREPANCIES,
@@ -62,7 +62,7 @@ def ba_sector_source_contract() -> dg.AssetCheckResult:
         ).fetchone()
         hierarchy = connection.execute(
             "SELECT COUNT(*) FROM normalized.kreis WHERE geography_version = %s",
-            (GEOGRAPHY_VERSION,),
+            (CENSUS_GEOGRAPHY_VERSION,),
         ).fetchone()[0]
         booklets = dict(
             connection.execute(
@@ -202,7 +202,7 @@ def ba_sector_source_totals() -> dg.AssetCheckResult:
         file_date = _file_date(connection)
         rows = connection.execute(
             "SELECT * FROM normalized.check_ba_sector_totals(%s, %s)",
-            (file_date, GEOGRAPHY_VERSION),
+            (file_date, CENSUS_GEOGRAPHY_VERSION),
         ).fetchall()
     result = evaluate_sector_totals(rows)
     return dg.AssetCheckResult(
@@ -258,7 +258,7 @@ def ba_sector_key_coverage() -> dg.AssetCheckResult:
               ON l.land_key = w.region_key AND l.geography_version = %s
             WHERE w.region_name <> l.land_name
             """,
-            (GEOGRAPHY_VERSION,),
+            (CENSUS_GEOGRAPHY_VERSION,),
         ).fetchall()
     return dg.AssetCheckResult(
         passed=not rows and counts.get("krs") == 400 and counts.get("lan") == 16 and counts.get("sta") == 1,

@@ -18,7 +18,7 @@ from src.ingestion.contract import (
     BA_ADDITIVE_INDICATORS,
     BA_GEMEINDEDATEN_CONTRACT,
     BA_INDICATORS,
-    GEOGRAPHY_VERSION,
+    CENSUS_GEOGRAPHY_VERSION,
 )
 
 
@@ -88,7 +88,7 @@ def upsert_ba_catalogue(connection: Connection) -> None:
 
 def refresh_ba_indicators(
     reference_date: date,
-    geography_version: str = GEOGRAPHY_VERSION,
+    geography_version: str = CENSUS_GEOGRAPHY_VERSION,
 ) -> IndicatorRefreshSummary:
     with database_connection(application_name="datlas_indicators") as connection:
         apply_indicator_schema(connection)
@@ -226,7 +226,7 @@ def upsert_sector_quality_notes(connection: Connection) -> None:
         )
 
 
-def refresh_sectors(geography_version: str = GEOGRAPHY_VERSION) -> IndicatorRefreshSummary:
+def refresh_sectors(geography_version: str = CENSUS_GEOGRAPHY_VERSION) -> IndicatorRefreshSummary:
     from src.ingestion.ba_sectors import apply_sector_schema
 
     with database_connection(application_name="datlas_sectors") as connection:

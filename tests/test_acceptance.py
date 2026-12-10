@@ -8,15 +8,15 @@ only; writes nothing.
 import pytest
 
 from src.database.connection import database_connection
-from src.ingestion.contract import GEOGRAPHY_VERSION, VG250_CONTRACT
+from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION, VG250_2022_12_31
 
 
 pytestmark = pytest.mark.acceptance
 
 LEAD_TIMES = 25
-LAENDER = VG250_CONTRACT.feature_counts["lan"][1]
-KREISE = VG250_CONTRACT.feature_counts["krs"][1]
-GEMEINDEN = VG250_CONTRACT.feature_counts["gem"][1]
+LAENDER = VG250_2022_12_31.feature_counts["lan"][1]
+KREISE = VG250_2022_12_31.feature_counts["krs"][1]
+GEMEINDEN = VG250_2022_12_31.feature_counts["gem"][1]
 # Roll-up identities: floating-point summation order only.
 ROLLUP_TOLERANCE_C = 1e-9
 
@@ -119,7 +119,7 @@ def test_map_values_export_is_complete_for_the_current_run() -> None:
             "SELECT run_time_utc FROM analytical.current_run"
         ).fetchone()[0]
     assert values["run_time_utc"] == current.strftime("%Y-%m-%dT%H:%MZ")
-    assert values["tiles"] == f"{GEOGRAPHY_VERSION}.pmtiles"
+    assert values["tiles"] == f"{CENSUS_GEOGRAPHY_VERSION}.pmtiles"
     assert len(values["valid_times_berlin"]) == LEAD_TIMES
     assert (len(values["lan"]), len(values["krs"]), len(values["gem"])) == (
         LAENDER, KREISE, GEMEINDEN,

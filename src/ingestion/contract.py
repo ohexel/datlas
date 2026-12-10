@@ -12,9 +12,6 @@ from pathlib import Path
 
 GERMANY_RAW_ROOT = Path("data/raw/germany")
 
-# Version tag of the normalized Germany geography (VG250 vintage).
-GEOGRAPHY_VERSION = "vg250-2022-12-31"
-
 
 @dataclass(frozen=True)
 class Vg250Contract:
@@ -36,34 +33,159 @@ class Vg250Contract:
         return {level: f"vg250_{level}" for level in self.feature_counts}
 
 
-VG250_CONTRACT = Vg250Contract(
-    vintage=date(2022, 12, 31),
-    source_url=(
-        "https://daten.gdz.bkg.bund.de/produkte/vg/"
-        "vg250_ebenen_1231/2022/vg250_12-31.utm32s.gpkg.ebenen.zip"
-    ),
-    archive_path=(
-        GERMANY_RAW_ROOT
-        / "vg250/2022-12-31/vg250_12-31.utm32s.gpkg.ebenen.zip"
-    ),
-    archive_size_bytes=72_214_199,
-    archive_sha256=(
-        "4a4d9590cac21028c3f120172d1ab3b026ac0a8b202d0f168e1304383ae44e59"
-    ),
-    geopackage_member=(
-        "vg250_12-31.utm32s.gpkg.ebenen/vg250_ebenen_1231/DE_VG250.gpkg"
-    ),
-    source_crs_epsg=25832,
-    publisher="Bundesamt für Kartographie und Geodäsie (BKG)",
-    license="dl-de/by-2-0",
-    attribution="© GeoBasis-DE / BKG 2022 (Daten verändert)",
-    feature_counts={
-        "sta": (11, 1),
-        "lan": (35, 16),
-        "krs": (430, 400),
-        "gem": (11_119, 10_990),
-    },
+VG250_PUBLISHER = "Bundesamt für Kartographie und Geodäsie (BKG)"
+# Source note prescribed by the BKG terms of use delivered with the 2025 and
+# 2026 vintages ("© BKG (Jahr des letzten Datenbezugs) dl-de/by-2-0,
+# Datenquellen: ..."), with the change note; data retrieved in 2026.
+VG250_ATTRIBUTION_2026 = (
+    "© BKG 2026 (Daten verändert), dl-de/by-2-0, Datenquellen: "
+    "https://sgx.geodatenzentrum.de/web_public/gdz/datenquellen/datenquellen_vg_nuts.pdf"
 )
+
+
+def _vg250(
+    vintage: date, archive_size_bytes: int, archive_sha256: str,
+    geopackage_member: str, attribution: str,
+    feature_counts: dict[str, tuple[int, int]],
+) -> Vg250Contract:
+    """BKG VG250, layers per level (ebenen), UTM32s GeoPackage, of one vintage:
+    BKG publishes one per 01.01. and one per 31.12. of every year."""
+    stamp = "01-01" if (vintage.month, vintage.day) == (1, 1) else "12-31"
+    folder = "vg250_ebenen_0101" if stamp == "01-01" else "vg250_ebenen_1231"
+    file_name = f"vg250_{stamp}.utm32s.gpkg.ebenen.zip"
+    return Vg250Contract(
+        vintage=vintage,
+        source_url=(
+            f"https://daten.gdz.bkg.bund.de/produkte/vg/{folder}/{vintage.year}/{file_name}"
+        ),
+        archive_path=GERMANY_RAW_ROOT / "vg250" / vintage.isoformat() / file_name,
+        archive_size_bytes=archive_size_bytes,
+        archive_sha256=archive_sha256,
+        geopackage_member=geopackage_member,
+        source_crs_epsg=25832,
+        publisher=VG250_PUBLISHER,
+        license="dl-de/by-2-0",
+        attribution=attribution,
+        feature_counts=feature_counts,
+    )
+
+
+VG250_2022_12_31 = _vg250(
+    date(2022, 12, 31), 72_214_199,
+    "4a4d9590cac21028c3f120172d1ab3b026ac0a8b202d0f168e1304383ae44e59",
+    "vg250_12-31.utm32s.gpkg.ebenen/vg250_ebenen_1231/DE_VG250.gpkg",
+    "© GeoBasis-DE / BKG 2022 (Daten verändert)",
+    {"sta": (11, 1), "lan": (35, 16), "krs": (430, 400), "gem": (11_119, 10_990)},
+)
+VG250_2025_12_31 = _vg250(
+    date(2025, 12, 31), 70_627_276,
+    "df71d6a7ec0a0ca38e0559d9a90523a81c7948c74e7c7c3ddeab79041d1046f5",
+    "vg250_ebenen_1231/DE_VG250.gpkg",
+    VG250_ATTRIBUTION_2026,
+    {"sta": (11, 1), "lan": (34, 16), "krs": (433, 400), "gem": (11_103, 10_949)},
+)
+VG250_2026_01_01 = _vg250(
+    date(2026, 1, 1), 70_630_747,
+    "6b096eb4862b4eafda9294e425fb5a6d0e7773eb5815a4d4edc78b639ec2728f",
+    "vg250_ebenen_0101/DE_VG250.gpkg",
+    VG250_ATTRIBUTION_2026,
+    {"sta": (11, 1), "lan": (34, 16), "krs": (434, 401), "gem": (11_094, 10_939)},
+)
+
+
+@dataclass(frozen=True)
+class GeographyVersion:
+    """One normalized geography: a VG250 vintage and the reference dates for
+    which it was verified to give the territory (Gebietsstand) of the data.
+
+    A value is stored under the version whose verified range holds its
+    reference date (ADR 022). A range is extended only after the Destatis
+    Gemeinde list of the new date matches the version (check
+    geography_matches_destatis).
+    """
+
+    version: str
+    vg250: Vg250Contract
+    verified_from: date
+    verified_to: date
+    evidence: str
+
+    def covers(self, reference_date: date) -> bool:
+        return self.verified_from <= reference_date <= self.verified_to
+
+
+class GeographyNotVerified(LookupError):
+    """No geography version is verified for a reference date."""
+
+
+GEOGRAPHY_VERSIONS: tuple[GeographyVersion, ...] = (
+    GeographyVersion(
+        version="vg250-2022-12-31",
+        vg250=VG250_2022_12_31,
+        verified_from=date(2022, 5, 15),
+        verified_to=date(2022, 5, 15),
+        evidence=(
+            "Zensus 2022 (Gebietsstand 15.05.2022): all 10,786 Gemeinde keys "
+            "match; VG-Hist: no Kreis change between 15.05. and 31.12.2022."
+        ),
+    ),
+    GeographyVersion(
+        version="vg250-2025-12-31",
+        vg250=VG250_2025_12_31,
+        verified_from=date(2025, 1, 1),
+        verified_to=date(2025, 12, 31),
+        evidence=(
+            "VG250 01.01.2025 and 31.12.2025: identical Gemeinde keys and Kreis "
+            "areas (Schwaförden/Sudwalde exchange 0.51 km² inside 03251); "
+            "Destatis Gemeinde list 31.12.2025: identical keys; BA "
+            "Gemeindedaten 30.06.2025: 10,752 of 10,752 keys match."
+        ),
+    ),
+    GeographyVersion(
+        version="vg250-2026-01-01",
+        vg250=VG250_2026_01_01,
+        verified_from=date(2026, 1, 1),
+        verified_to=date(2026, 9, 30),
+        evidence=(
+            "Destatis Gemeinde lists 31.03., 30.06. and 30.09.2026: identical "
+            "keys, no Kreis area change above 0.5 km²; 401 Kreise (Hanau "
+            "06415 kreisfrei since 01.01.2026)."
+        ),
+    ),
+)
+
+# Zensus 2022 is kept on the geography of its own Gebietsstand: the source
+# of checks 1-4 (ADR 017), not shown on the map.
+CENSUS_GEOGRAPHY_VERSION = "vg250-2022-12-31"
+# The forecast is about today: the newest geography (ADR 022).
+FORECAST_GEOGRAPHY_VERSION = "vg250-2026-01-01"
+
+
+def geography_version(version: str) -> GeographyVersion:
+    for candidate in GEOGRAPHY_VERSIONS:
+        if candidate.version == version:
+            return candidate
+    raise KeyError(f"unknown geography version {version!r}")
+
+
+def geography_for(reference_date: date) -> GeographyVersion:
+    """The geography verified for a reference date; refuses unverified dates
+    instead of falling back to another territory."""
+    matches = [g for g in GEOGRAPHY_VERSIONS if g.covers(reference_date)]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise GeographyNotVerified(
+            f"{reference_date}: several geography versions claim it: "
+            f"{[g.version for g in matches]}"
+        )
+    raise GeographyNotVerified(
+        f"No geography version is verified for {reference_date}. Load the "
+        "Destatis Gemeinde list of that date; if it matches the newest VG250 "
+        "version (check geography_matches_destatis), extend that version's "
+        "verified range in src/ingestion/contract.py, otherwise add the next "
+        "VG250 vintage (docs/runbook.md, 'A new territorial status')."
+    )
 
 
 @dataclass(frozen=True)
@@ -423,7 +545,7 @@ class SectorSourceDiscrepancy:
 # 1 Jan 2026 as kreisfreie Stadt 06415 (Gemeinde 06435014 -> 06415000;
 # Destatis Gebietsänderungen 2026, 06/2026/0013-R). The BA reports each quarter
 # on the territory of its reporting date and now has 401 Kreise; datlas loads
-# only the 400 of GEOGRAPHY_VERSION, so Hanau's file (bst-reg-06415, 47,649
+# only the 400 Kreise of its 2022 geography, so Hanau's file (bst-reg-06415, 47,649
 # employees, equal to the gap in every section) is never downloaded.
 # The BA's figures are complete. The entry covers 31 Mar 2026 only: from the
 # 30 Jun 2026 file (due January 2027) the same gap fails check 14 until the

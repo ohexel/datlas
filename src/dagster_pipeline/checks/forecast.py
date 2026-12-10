@@ -7,7 +7,7 @@ from src.dagster_pipeline.assets.forecast import (
     ANALYTICAL_CURRENT_FORECAST_KEY,
     NORMALIZED_ICON_BRIDGE_KEY,
 )
-from src.ingestion.contract import GEOGRAPHY_VERSION
+from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION
 from src.database.forecast import SOURCE_GRID_ID
 
 
@@ -25,7 +25,7 @@ def bridge_coverage() -> dg.AssetCheckResult:
     with database_connection(application_name="datlas_check4") as connection:
         exceptions = connection.execute(
             "SELECT * FROM normalized.check_bridge_coverage(%s, %s, %s)",
-            (GEOGRAPHY_VERSION, SOURCE_GRID_ID, MIN_BRIDGE_COVERAGE),
+            (CENSUS_GEOGRAPHY_VERSION, SOURCE_GRID_ID, MIN_BRIDGE_COVERAGE),
         ).fetchall()
         low, high, gemeinden = connection.execute(
             """
@@ -36,7 +36,7 @@ def bridge_coverage() -> dg.AssetCheckResult:
                 GROUP BY ars
             ) AS coverage
             """,
-            (GEOGRAPHY_VERSION, SOURCE_GRID_ID),
+            (CENSUS_GEOGRAPHY_VERSION, SOURCE_GRID_ID),
         ).fetchone()
     return dg.AssetCheckResult(
         passed=not exceptions and int(gemeinden) > 0,
@@ -69,7 +69,7 @@ def forecast_completeness() -> dg.AssetCheckResult:
             WHERE geography_version = %s
             ORDER BY run_time_utc DESC
             """,
-            (GEOGRAPHY_VERSION,),
+            (CENSUS_GEOGRAPHY_VERSION,),
         ).fetchall()
         current = connection.execute(
             "SELECT run_time_utc FROM analytical.current_run"

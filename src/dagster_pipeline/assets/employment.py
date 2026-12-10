@@ -17,7 +17,7 @@ from src.ingestion.ba_gemeindedaten import (
     acquire_ba_gemeindedaten,
     load_ba_gemeindedaten_raw,
 )
-from src.ingestion.contract import BA_GEMEINDEDATEN_CONTRACT, GEOGRAPHY_VERSION
+from src.ingestion.contract import BA_GEMEINDEDATEN_CONTRACT, CENSUS_GEOGRAPHY_VERSION
 from src.database.indicators import refresh_ba_indicators
 
 
@@ -73,7 +73,7 @@ def normalized_indicator_value(
     context: dg.AssetExecutionContext, config: BaGemeindedatenConfig
 ) -> None:
     summary = refresh_ba_indicators(
-        date.fromisoformat(config.reference_date), GEOGRAPHY_VERSION
+        date.fromisoformat(config.reference_date), CENSUS_GEOGRAPHY_VERSION
     )
     context.add_output_metadata(asdict(summary))
 

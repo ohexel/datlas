@@ -22,7 +22,7 @@ from src.ingestion.ba_sectors import (
     load_regionalreport_raw,
     load_wz_heft_raw,
 )
-from src.ingestion.contract import GEOGRAPHY_VERSION, SECTOR_LATEST_KNOWN
+from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION, SECTOR_LATEST_KNOWN
 from src.database.indicators import refresh_sectors
 
 
@@ -73,11 +73,11 @@ def raw_ba_wz_heft(context: dg.AssetExecutionContext, config: SectorConfig) -> N
 def raw_ba_regionalreport(context: dg.AssetExecutionContext, config: SectorConfig) -> None:
     file_date = date.fromisoformat(config.file_date)
     with database_connection(application_name="datlas_sector_keys") as connection:
-        keys = kreis_keys(connection, GEOGRAPHY_VERSION)
+        keys = kreis_keys(connection, CENSUS_GEOGRAPHY_VERSION)
     with requests.Session() as session:
         client = PoliteClient(session, pause_seconds=config.pause_seconds)
         files = acquire_regionalreports(client, file_date, keys)
-    result = load_regionalreport_raw(file_date, GEOGRAPHY_VERSION)
+    result = load_regionalreport_raw(file_date, CENSUS_GEOGRAPHY_VERSION)
     context.add_output_metadata(
         {
             "file_date": file_date.isoformat(),
@@ -102,7 +102,7 @@ def raw_ba_regionalreport(context: dg.AssetExecutionContext, config: SectorConfi
     ),
 )
 def normalized_sector_values(context: dg.AssetExecutionContext) -> None:
-    context.add_output_metadata(asdict(refresh_sectors(GEOGRAPHY_VERSION)))
+    context.add_output_metadata(asdict(refresh_sectors(CENSUS_GEOGRAPHY_VERSION)))
 
 
 SECTOR_ASSETS = [

@@ -15,7 +15,7 @@ from src.dagster_pipeline.assets.employment import (
     NORMALIZED_INDICATOR_VALUE_KEY,
     RAW_BA_GEMEINDEDATEN_KEY,
 )
-from src.ingestion.contract import BA_GEMEINDEDATEN_CONTRACT, GEOGRAPHY_VERSION
+from src.ingestion.contract import BA_GEMEINDEDATEN_CONTRACT, CENSUS_GEOGRAPHY_VERSION
 from src.database.indicators import latest_loaded_reference_date
 
 
@@ -136,7 +136,7 @@ def ba_key_coverage() -> dg.AssetCheckResult:
         reference_date = _reference_date(connection)
         rows = connection.execute(
             "SELECT * FROM normalized.check_ba_key_coverage(%s, %s)",
-            (reference_date, GEOGRAPHY_VERSION),
+            (reference_date, CENSUS_GEOGRAPHY_VERSION),
         ).fetchall()
 
     known = BA_GEMEINDEDATEN_CONTRACT.vintage(reference_date)
@@ -163,7 +163,7 @@ def ba_key_coverage() -> dg.AssetCheckResult:
         passed=not blocking and not missing_documented,
         metadata={
             "reference_date": reference_date.isoformat(),
-            "geography_version": GEOGRAPHY_VERSION,
+            "geography_version": CENSUS_GEOGRAPHY_VERSION,
             "issue_counts": dict(Counter(row[0] for row in rows)),
             "blocking": blocking[:MAX_LISTED],
             "documented_exceptions_not_seen": missing_documented,

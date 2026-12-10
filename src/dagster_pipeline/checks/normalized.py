@@ -5,7 +5,7 @@ from src.dagster_pipeline.assets.normalized import (
     NORMALIZED_HIERARCHY_KEY,
     NORMALIZED_POPULATION_KEY,
 )
-from src.ingestion.contract import GEOGRAPHY_VERSION
+from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION, GEOGRAPHY_VERSIONS
 from src.database.normalize import zensus_source_sha256s
 
 # Gemeinden partition their Kreis in VG250; observed max relative area
@@ -22,11 +22,12 @@ EXPECTED_BUND_MINUS_LAENDER = 8_258
 
 @dg.asset_check(asset=NORMALIZED_POPULATION_KEY, name="key_coverage")
 def key_coverage() -> dg.AssetCheckResult:
-    """Check 1: every VG250 unit has a Zensus record and vice versa."""
+    """Check 1: every VG250 unit has a Zensus record and vice versa, on the
+    geography of the Zensus Gebietsstand."""
     with database_connection(application_name="datlas_key_check") as connection:
         rows = connection.execute(
             "SELECT * FROM normalized.check_key_coverage(%s, %s)",
-            (GEOGRAPHY_VERSION, zensus_source_sha256s()),
+            (CENSUS_GEOGRAPHY_VERSION, zensus_source_sha256s()),
         ).fetchall()
 
     blocking = [row for row in rows if row[4]]
@@ -57,39 +58,41 @@ def key_coverage() -> dg.AssetCheckResult:
 
 @dg.asset_check(asset=NORMALIZED_HIERARCHY_KEY, name="hierarchy_integrity")
 def hierarchy_integrity() -> dg.AssetCheckResult:
-    """Check 2: what foreign keys cannot guarantee."""
+    """Check 2: what foreign keys cannot guarantee, for every geography version."""
+    metadata: dict[str, object] = {}
+    passed = True
     with database_connection(application_name="datlas_hierarchy_check") as connection:
-        violations = connection.execute(
-            "SELECT * FROM normalized.check_hierarchy(%s)",
-            (GEOGRAPHY_VERSION,),
-        ).fetchall()
-        area = connection.execute(
-            """
-            SELECT COUNT(*),
-                   MAX(ABS(relative_difference)),
-                   COUNT(*) FILTER (WHERE ABS(relative_difference) > %s)
-            FROM normalized.kreis_area_partition(%s)
-            """,
-            (AREA_PARTITION_TOLERANCE, GEOGRAPHY_VERSION),
-        ).fetchone()
-
-    kreise, max_relative, over_tolerance = area
-    passed = not violations and kreise > 0 and over_tolerance == 0
+        for geography in GEOGRAPHY_VERSIONS:
+            version = geography.version
+            violations = connection.execute(
+                "SELECT * FROM normalized.check_hierarchy(%s)", (version,)
+            ).fetchall()
+            kreise, max_relative, over_tolerance = connection.execute(
+                """
+                SELECT COUNT(*),
+                       MAX(ABS(relative_difference)),
+                       COUNT(*) FILTER (WHERE ABS(relative_difference) > %s)
+                FROM normalized.kreis_area_partition(%s)
+                """,
+                (AREA_PARTITION_TOLERANCE, version),
+            ).fetchone()
+            passed = passed and not violations and kreise > 0 and over_tolerance == 0
+            metadata[version] = {
+                "violations": [f"{v[0]} {v[1]} ({v[2]})" for v in violations[:MAX_LISTED]],
+                "violation_count": len(violations),
+                "kreise_checked_for_area_partition": int(kreise),
+                "max_relative_area_difference": float(max_relative or 0.0),
+                "kreise_over_tolerance": int(over_tolerance),
+            }
+    metadata["area_partition_tolerance"] = AREA_PARTITION_TOLERANCE
     return dg.AssetCheckResult(
         passed=passed,
-        metadata={
-            "violations": [f"{v[0]} {v[1]} ({v[2]})" for v in violations[:MAX_LISTED]],
-            "violation_count": len(violations),
-            "kreise_checked_for_area_partition": int(kreise),
-            "max_relative_area_difference": float(max_relative or 0.0),
-            "area_partition_tolerance": AREA_PARTITION_TOLERANCE,
-            "kreise_over_tolerance": int(over_tolerance),
-        },
+        metadata=metadata,
         description=(
-            "Foreign keys guarantee that every parent exists. Checked here: no "
-            "Kreis without Gemeinden, no Land without Kreise, each Gemeinde's "
-            "Land equals its Kreis's Land, Gemeinde keys agree with VG250 key "
-            "parts, and Gemeinde areas sum to their Kreis area."
+            "Per geography version. Foreign keys guarantee that every parent "
+            "exists. Checked here: no Kreis without Gemeinden, no Land without "
+            "Kreise, each Gemeinde's Land equals its Kreis's Land, Gemeinde keys "
+            "agree with VG250 key parts, and Gemeinde areas sum to their Kreis area."
         ),
     )
 
@@ -100,7 +103,7 @@ def source_totals() -> dg.AssetCheckResult:
     with database_connection(application_name="datlas_check3") as connection:
         rows = connection.execute(
             "SELECT * FROM normalized.check_source_totals(%s, %s)",
-            (GEOGRAPHY_VERSION, zensus_source_sha256s()),
+            (CENSUS_GEOGRAPHY_VERSION, zensus_source_sha256s()),
         ).fetchall()
 
     by_level: dict[str, list[tuple]] = {"krs": [], "lan": [], "sta": []}

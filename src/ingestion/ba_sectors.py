@@ -642,7 +642,7 @@ def load_wz_heft_raw(file_date: date, project_root: Path = Path(".")) -> RawLoad
 
 
 def main(argv: list[str] | None = None) -> int:
-    from src.ingestion.contract import GEOGRAPHY_VERSION
+    from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--file-date", type=date.fromisoformat, required=True)
@@ -651,7 +651,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     with database_connection(application_name="datlas_sector_keys") as connection:
-        keys = kreis_keys(connection, GEOGRAPHY_VERSION)
+        keys = kreis_keys(connection, CENSUS_GEOGRAPHY_VERSION)
     started = time.monotonic()
     with requests.Session() as session:
         client = PoliteClient(session, pause_seconds=args.pause_seconds)

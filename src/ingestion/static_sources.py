@@ -26,7 +26,8 @@ from pathlib import Path
 import requests
 
 from src.ingestion.contract import (
-    VG250_CONTRACT,
+    GEOGRAPHY_VERSIONS,
+    Vg250Contract,
     ZENSUS_CONTRACT,
     ZensusContract,
     ZensusExtract,
@@ -98,9 +99,9 @@ def _utc_now() -> str:
 # ---------------------------------------------------------------------------
 def acquire_vg250(
     session: requests.Session,
+    contract: Vg250Contract,
     project_root: Path = Path("."),
 ) -> AcquiredFile:
-    contract = VG250_CONTRACT
     target = project_root / contract.archive_path
 
     if target.exists():
@@ -153,10 +154,9 @@ def acquire_vg250(
 
 def extract_vg250_geopackage(
     archive_path: Path,
-    project_root: Path = Path("."),
+    contract: Vg250Contract,
 ) -> Path:
     """Extract the GeoPackage next to the verified archive (idempotent)."""
-    contract = VG250_CONTRACT
     target = archive_path.parent / Path(contract.geopackage_member).name
     if target.exists():
         return target
@@ -295,13 +295,15 @@ def main(argv: list[str] | None = None) -> int:
     summary: dict[str, object] = {}
     with requests.Session() as session:
         if args.only in (None, "vg250"):
-            archive = acquire_vg250(session)
-            gpkg = extract_vg250_geopackage(archive.path)
-            summary["vg250"] = {
-                "archive": str(archive.path),
-                "sha256": archive.sha256,
-                "geopackage": str(gpkg),
-            }
+            summary["vg250"] = {}
+            for geography in GEOGRAPHY_VERSIONS:
+                archive = acquire_vg250(session, geography.vg250)
+                gpkg = extract_vg250_geopackage(archive.path, geography.vg250)
+                summary["vg250"][geography.version] = {
+                    "archive": str(archive.path),
+                    "sha256": archive.sha256,
+                    "geopackage": str(gpkg),
+                }
         if args.only in (None, "zensus"):
             summary["zensus"] = [
                 {"path": str(item.path), "sha256": item.sha256, "bytes": item.size_bytes}

@@ -5,16 +5,19 @@ from src.dagster_pipeline.assets.raw import (
     RAW_VG250_KEY,
     RAW_ZENSUS2022_POPULATION_KEY,
 )
-from src.ingestion.contract import VG250_CONTRACT, ZENSUS_CONTRACT
+from src.ingestion.contract import GEOGRAPHY_VERSIONS, ZENSUS_CONTRACT
 
 
 @dg.asset_check(asset=RAW_VG250_KEY, name="vg250_source_contract")
 def vg250_source_contract() -> dg.AssetCheckResult:
-    """Per level: delivered and GF = 4 feature counts, unique ARS, validity."""
+    """Per vintage and level: delivered and GF = 4 feature counts, unique ARS,
+    validity."""
+    contracts = {g.vg250.archive_sha256: g for g in GEOGRAPHY_VERSIONS}
     with database_connection(application_name="datlas_vg250_check") as connection:
         rows = connection.execute(
             """
             SELECT
+                source_sha256,
                 level,
                 COUNT(*),
                 COUNT(*) FILTER (WHERE gf = 4),
@@ -24,48 +27,55 @@ def vg250_source_contract() -> dg.AssetCheckResult:
                        OR NOT ST_IsValid(geometry_source)
                 )
             FROM raw.vg250
-            WHERE source_sha256 = %s
-            GROUP BY level
+            WHERE source_sha256 = ANY(%s)
+            GROUP BY source_sha256, level
             """,
-            (VG250_CONTRACT.archive_sha256,),
+            (list(contracts),),
         ).fetchall()
 
-    observed = {row[0]: row[1:] for row in rows}
+    observed: dict[str, dict[str, tuple]] = {}
+    for sha256, level, *values in rows:
+        observed.setdefault(contracts[sha256].version, {})[level] = tuple(values)
     failures: list[str] = []
-    for level, (total, land) in VG250_CONTRACT.feature_counts.items():
-        got = observed.get(level)
-        if got is None:
-            failures.append(f"{level}: no rows")
-            continue
-        got_total, got_land, got_unique, got_invalid = got
-        if got_total != total:
-            failures.append(f"{level}: {got_total} features, expected {total}")
-        if got_land != land or got_unique != land:
-            failures.append(
-                f"{level}: {got_land} GF=4 features / {got_unique} distinct "
-                f"ARS, expected {land} each"
-            )
-        if got_invalid:
-            failures.append(f"{level}: {got_invalid} missing/invalid geometries")
+    for geography in GEOGRAPHY_VERSIONS:
+        version = geography.version
+        for level, (total, land) in geography.vg250.feature_counts.items():
+            got = observed.get(version, {}).get(level)
+            if got is None:
+                failures.append(f"{version} {level}: no rows")
+                continue
+            got_total, got_land, got_unique, got_invalid = got
+            if got_total != total:
+                failures.append(f"{version} {level}: {got_total} features, expected {total}")
+            if got_land != land or got_unique != land:
+                failures.append(
+                    f"{version} {level}: {got_land} GF=4 features / {got_unique} "
+                    f"distinct ARS, expected {land} each"
+                )
+            if got_invalid:
+                failures.append(f"{version} {level}: {got_invalid} missing/invalid geometries")
 
     return dg.AssetCheckResult(
         passed=not failures,
         metadata={
             "observed": {
-                level: {
-                    "features": int(values[0]),
-                    "gf4_features": int(values[1]),
-                    "gf4_distinct_ars": int(values[2]),
-                    "invalid_geometries": int(values[3]),
+                version: {
+                    level: {
+                        "features": int(values[0]),
+                        "gf4_features": int(values[1]),
+                        "gf4_distinct_ars": int(values[2]),
+                        "invalid_geometries": int(values[3]),
+                    }
+                    for level, values in levels.items()
                 }
-                for level, values in observed.items()
+                for version, levels in observed.items()
             },
             "failures": failures,
         },
         description=(
-            "VG250 raw rows reproduce the contracted feature counts per "
-            "level; GF = 4 holds exactly one record per ARS (BKG VG250 "
-            "documentation, attribute GF)."
+            "For every geography version, the raw rows of its VG250 vintage "
+            "reproduce the contracted feature counts per level; GF = 4 holds "
+            "exactly one record per ARS (BKG VG250 documentation, attribute GF)."
         ),
     )
 

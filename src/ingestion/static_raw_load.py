@@ -20,7 +20,7 @@ from src.database.schema import apply_base_schema
 from src.database.load import copy_rows
 from src.ingestion.static_sources import sha256_file
 from src.ingestion.contract import (
-    VG250_CONTRACT,
+    Vg250Contract,
     ZENSUS_CONTRACT,
     ZensusContract,
     ZensusExtract,
@@ -95,8 +95,8 @@ def vg250_rows(
     level: str,
     *,
     archive_sha256: str,
+    contract: Vg250Contract,
 ) -> Iterator[Sequence[object]]:
-    contract = VG250_CONTRACT
     layer = contract.layers[level]
     frame = pyogrio.read_dataframe(
         geopackage,
@@ -143,9 +143,10 @@ def vg250_rows(
 
 
 def load_vg250_raw(
+    contract: Vg250Contract,
     project_root: Path = Path("."),
 ) -> list[RawLoadResult]:
-    contract = VG250_CONTRACT
+    """Load one VG250 vintage into raw.vg250 (replacing that file's rows)."""
     archive = project_root / contract.archive_path
     geopackage = archive.parent / Path(contract.geopackage_member).name
 
@@ -186,7 +187,9 @@ def load_vg250_raw(
                 schema="raw",
                 table="vg250",
                 columns=columns,
-                rows=vg250_rows(geopackage, level, archive_sha256=archive_sha256),
+                rows=vg250_rows(
+                    geopackage, level, archive_sha256=archive_sha256, contract=contract
+                ),
             )
             expected_total, _ = contract.feature_counts[level]
             if loaded.row_count != expected_total:
@@ -196,7 +199,7 @@ def load_vg250_raw(
                 )
             results.append(
                 RawLoadResult(
-                    target_table=f"raw.vg250[{level}]",
+                    target_table=f"raw.vg250[{contract.vintage.isoformat()}:{level}]",
                     source_path=str(geopackage),
                     source_sha256=archive_sha256,
                     row_count=loaded.row_count,
