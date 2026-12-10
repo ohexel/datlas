@@ -488,6 +488,89 @@ CREATE OR REPLACE FUNCTION normalized.check_hierarchy(
     ORDER BY 1, 2
 $$;
 
+-- ---------------------------------------------------------------------------
+-- Check geography_matches_destatis (ADR 022): a geography version gives the
+-- territory of every Destatis quarter loaded inside its verified range.
+-- Gemeinde and Kreis keys must be identical (apart from Destatis rows without
+-- VG250 geometry); the cadastral area of a Kreis may not change by more than
+-- p_max_area_change_km2 between the first loaded quarter in the range and any
+-- later one (VG250 areas are generalised and leave out water, so the two
+-- sources' areas are not compared with each other). One row per finding.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION normalized.check_geography_destatis(
+    p_geography_version text,
+    p_verified_from date,
+    p_verified_to date,
+    p_keys_without_geometry text[],
+    p_max_area_change_km2 double precision
+) RETURNS TABLE(
+    issue text,
+    territorial_date date,
+    region_key text,
+    detail text
+)
+    LANGUAGE sql STABLE
+    AS $$
+    WITH quarters AS (
+        SELECT DISTINCT d.territorial_date
+        FROM raw.destatis_gv AS d
+        WHERE d.territorial_date BETWEEN p_verified_from AND p_verified_to
+    ),
+    destatis_gem AS (
+        SELECT d.territorial_date, d.region_key, d.name, d.area_km2::double precision AS area_km2
+        FROM raw.destatis_gv AS d JOIN quarters USING (territorial_date)
+        WHERE d.level = 'gem' AND NOT d.region_key = ANY(p_keys_without_geometry)
+    ),
+    destatis_krs AS (
+        SELECT d.territorial_date, d.region_key, d.name
+        FROM raw.destatis_gv AS d JOIN quarters USING (territorial_date)
+        WHERE d.level = 'krs'
+    ),
+    gem AS (
+        SELECT g.ars, g.gemeinde_name FROM normalized.gemeinde AS g
+        WHERE g.geography_version = p_geography_version
+    ),
+    krs AS (
+        SELECT k.kreis_key, k.kreis_name FROM normalized.kreis AS k
+        WHERE k.geography_version = p_geography_version
+    ),
+    kreis_area AS (
+        SELECT territorial_date, left(region_key, 5) AS kreis_key, SUM(area_km2) AS area_km2
+        FROM destatis_gem GROUP BY 1, 2
+    ),
+    first_quarter AS (SELECT MIN(territorial_date) AS territorial_date FROM quarters)
+    SELECT 'gemeinde_only_in_destatis', d.territorial_date, d.region_key, d.name
+    FROM destatis_gem AS d
+    WHERE NOT EXISTS (SELECT 1 FROM gem WHERE gem.ars = d.region_key)
+    UNION ALL
+    SELECT 'gemeinde_only_in_geography', q.territorial_date, gem.ars, gem.gemeinde_name
+    FROM gem CROSS JOIN quarters AS q
+    WHERE NOT EXISTS (
+        SELECT 1 FROM destatis_gem AS d
+        WHERE d.territorial_date = q.territorial_date AND d.region_key = gem.ars
+    )
+    UNION ALL
+    SELECT 'kreis_only_in_destatis', d.territorial_date, d.region_key, d.name
+    FROM destatis_krs AS d
+    WHERE NOT EXISTS (SELECT 1 FROM krs WHERE krs.kreis_key = d.region_key)
+    UNION ALL
+    SELECT 'kreis_only_in_geography', q.territorial_date, krs.kreis_key, krs.kreis_name
+    FROM krs CROSS JOIN quarters AS q
+    WHERE NOT EXISTS (
+        SELECT 1 FROM destatis_krs AS d
+        WHERE d.territorial_date = q.territorial_date AND d.region_key = krs.kreis_key
+    )
+    UNION ALL
+    SELECT 'kreis_area_changed', later.territorial_date, later.kreis_key,
+           round(first.area_km2::numeric, 2) || ' -> ' || round(later.area_km2::numeric, 2) || ' km²'
+    FROM kreis_area AS later
+    JOIN first_quarter AS f ON later.territorial_date > f.territorial_date
+    JOIN kreis_area AS first
+      ON first.territorial_date = f.territorial_date AND first.kreis_key = later.kreis_key
+    WHERE abs(later.area_km2 - first.area_km2) > p_max_area_change_km2
+    ORDER BY 1, 2, 3
+$$;
+
 -- Area consistency: Gemeinden should partition their Kreis. Reported, not
 -- gating: VG250 is generalised, so tiny sliver differences are possible.
 CREATE OR REPLACE FUNCTION normalized.kreis_area_partition(

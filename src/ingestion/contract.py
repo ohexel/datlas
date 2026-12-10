@@ -188,6 +188,120 @@ def geography_for(reference_date: date) -> GeographyVersion:
     )
 
 
+# ---------------------------------------------------------------------------
+# Destatis Gemeindeverzeichnis, quarterly extract: the official list of
+# Gemeinden and Kreise on a quarter-end, with cadastral area and population
+# (ADR 022). Verifies each geography version and gives the population of the
+# forecast geography.
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class DestatisGvQuarter:
+    territorial_date: date
+    sha256: str
+    size_bytes: int
+    # Reference date of the area and population columns (a year-end).
+    population_date: date
+
+
+@dataclass(frozen=True)
+class DestatisGvContract:
+    title: str
+    publisher: str
+    terms: str
+    attribution: str
+    # Destatis keeps only the current file per quarter of the year online
+    # (q = 1..4); older quarters exist only as the copies archived here.
+    url_template: str
+    sheet_prefix: str
+    header_fragments: tuple[str, ...]
+    first_data_row: int
+    # Delivered Gemeinde rows that have no VG250 geometry (shared
+    # German-Luxembourg territory, coastal waters): 12-digit ARS -> name.
+    keys_without_geometry: dict[str, str]
+    # Plausibility floor: a file with fewer units is truncated or a different product.
+    min_kreise: int
+    min_gemeinden: int
+    # Kreis area may change by at most this many km² between two quarters of
+    # one geography version (cadastral corrections); more means the Kreis
+    # territory changed.
+    max_kreis_area_change_km2: float
+    quarters: tuple[DestatisGvQuarter, ...]
+
+    def url(self, territorial_date: date) -> str:
+        return self.url_template.format(quarter=(territorial_date.month - 1) // 3 + 1)
+
+    def path(self, territorial_date: date) -> Path:
+        return (
+            GERMANY_RAW_ROOT / "destatis_gv" / territorial_date.isoformat()
+            / f"gv-{territorial_date.isoformat()}.xlsx"
+        )
+
+    def quarter(self, territorial_date: date) -> DestatisGvQuarter | None:
+        for quarter in self.quarters:
+            if quarter.territorial_date == territorial_date:
+                return quarter
+        return None
+
+
+DESTATIS_GV_CONTRACT = DestatisGvContract(
+    title=(
+        "Gemeindeverzeichnis: Alle politisch selbständigen Gemeinden mit "
+        "ausgewählten Merkmalen (Quartalsausgabe)"
+    ),
+    publisher="Statistisches Bundesamt (Destatis)",
+    terms=(
+        "© Statistisches Bundesamt (Destatis); Vervielfältigung und Verbreitung, "
+        "auch auszugsweise, mit Quellenangabe gestattet."
+    ),
+    attribution=(
+        "Gemeindeverzeichnis-Informationssystem GV-ISys, © Statistisches "
+        "Bundesamt (Destatis), 2026"
+    ),
+    url_template=(
+        "https://www.destatis.de/DE/Themen/Laender-Regionen/Regionales/"
+        "Gemeindeverzeichnis/Administrativ/Archiv/GVAuszugQ/"
+        "AuszugGV{quarter}QAktuell.xlsx?__blob=publicationFile"
+    ),
+    sheet_prefix="Onlineprodukt_Gemeinden",
+    header_fragments=(
+        "Satzart", "Textkennzeichen", "Amtlicher Regionalschlüssel (ARS)",
+        "Gemeindename", "Fläche km2", "Bevölkerung auf Grundlage des Zensus 2022",
+    ),
+    first_data_row=7,
+    keys_without_geometry={
+        "070009999999": "Gemeinsames deutsch-luxemburgisches Hoheitsgebiet",
+        "100429999999": "Deutsch-luxemburgisches Hoheitsgebiet",
+        "130009999998": "gemeindefreies Gebiet M-V",
+        "130009999999": "Küstengewässer einschl. Anteil am Festlandsockel",
+    },
+    min_kreise=400,
+    min_gemeinden=10_000,
+    max_kreis_area_change_km2=0.5,
+    quarters=(
+        DestatisGvQuarter(
+            date(2025, 12, 31),
+            "9409b968fdfc58c6e57237db556b48ccd31c845308ba046e0471e3fde149935e",
+            1_871_216, date(2024, 12, 31),
+        ),
+        DestatisGvQuarter(
+            date(2026, 3, 31),
+            "f927c3085f81ce3a6e395291f669b3e7836de8055483b7db737789b48f268fa5",
+            1_869_325, date(2024, 12, 31),
+        ),
+        DestatisGvQuarter(
+            date(2026, 6, 30),
+            "92e51ee097b1fea2f76a1c383c02d01ffa889975647d640b61c39845a1067174",
+            1_868_818, date(2024, 12, 31),
+        ),
+        DestatisGvQuarter(
+            date(2026, 9, 30),
+            "45e979afe2e4354758e52f7b5b0c2a8167dd9db4a13585cec6acf17211f3b5f3",
+            1_872_608, date(2025, 12, 31),
+        ),
+    ),
+)
+
+
 @dataclass(frozen=True)
 class ZensusExtract:
     regional_variable: str

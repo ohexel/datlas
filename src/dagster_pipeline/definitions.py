@@ -1,6 +1,7 @@
 import dagster as dg
 
 from src.dagster_pipeline.assets.dashboard import DASHBOARD_ASSETS
+from src.dagster_pipeline.assets.destatis import DESTATIS_ASSETS
 from src.dagster_pipeline.assets.database_spatial import SPATIAL_ASSETS
 from src.dagster_pipeline.assets.employment import (
     EMPLOYMENT_ASSETS,
@@ -15,6 +16,7 @@ from src.dagster_pipeline.assets.raw import RAW_ASSETS
 from src.dagster_pipeline.assets.sectors import SECTOR_ASSETS
 from src.dagster_pipeline.assets.icon_d2_ruc import RAW_ICON_D2_RUC_ASSETS
 from src.dagster_pipeline.checks.database_spatial import SPATIAL_CHECKS
+from src.dagster_pipeline.checks.destatis import DESTATIS_CHECKS
 from src.dagster_pipeline.checks.employment import (
     EMPLOYMENT_CHECKS,
 )
@@ -41,6 +43,7 @@ defs = dg.Definitions(
         *RAW_ICON_D2_RUC_ASSETS,
         *RAW_ASSETS,
         *NORMALIZED_ASSETS,
+        *DESTATIS_ASSETS,
         *FORECAST_ASSETS,
         *DASHBOARD_ASSETS,
         *EMPLOYMENT_ASSETS,
@@ -50,6 +53,7 @@ defs = dg.Definitions(
         *SPATIAL_CHECKS,
         *RAW_CHECKS,
         *NORMALIZED_CHECKS,
+        *DESTATIS_CHECKS,
         *FORECAST_CHECKS,
         *EMPLOYMENT_CHECKS,
         *SECTOR_CHECKS,

@@ -20,6 +20,7 @@ from src.dagster_pipeline.assets.forecast import (
     normalized_icon_gemeinde_bridge,
 )
 from src.dagster_pipeline.assets.normalized import NORMALIZED_ASSETS
+from src.dagster_pipeline.assets.destatis import DESTATIS_ASSETS
 from src.dagster_pipeline.assets.raw import RAW_ASSETS
 from src.dagster_pipeline.assets.dashboard import web_germany_dashboard
 from src.dagster_pipeline.assets.database_spatial import SPATIAL_ASSETS
@@ -38,11 +39,13 @@ STATIC_JOB = dg.define_asset_job(
         *SPATIAL_ASSETS,
         *RAW_ASSETS,
         *NORMALIZED_ASSETS,
+        *DESTATIS_ASSETS,
         normalized_icon_gemeinde_bridge,
     ),
     description=(
-        "Load the ICON grid and build its cells; acquire and load VG250 and "
-        "Zensus 2022; build the normalized hierarchy, population and the "
+        "Load the ICON grid and build its cells; acquire and load every VG250 "
+        "vintage of the geography registry, Zensus 2022 and the Destatis "
+        "Gemeinde lists; build the hierarchies, population and the "
         "cell-Gemeinde bridge."
     ),
 )

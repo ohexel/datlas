@@ -15,6 +15,9 @@ from src.ingestion.static_raw_load import load_vg250_raw, load_zensus_raw
 
 RAW_VG250_KEY = dg.AssetKey(["raw", "vg250"])
 RAW_ZENSUS2022_POPULATION_KEY = dg.AssetKey(["raw", "zensus2022_population"])
+# Defined in assets/destatis.py; the key lives here so normalized assets can
+# depend on it without a circular import.
+RAW_DESTATIS_GV_KEY = dg.AssetKey(["raw", "destatis_gv"])
 
 
 @dg.asset(
