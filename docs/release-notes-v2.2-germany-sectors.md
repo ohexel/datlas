@@ -72,6 +72,9 @@ Details in [germany-layer-facts.md](facts.md).
   short of the Land. The values are shown as published with a note; the check
   accepts exactly this documented gap. A later file that revises the quarter
   replaces the values.
+  *Correction (10 Dec 2026):* not an error in the BA's figures. Hanau left the
+  Kreis on 1 Jan 2026 as kreisfreie Stadt 06415; its 47,649 employees are the
+  gap. See ADR 020.
 - The BA hides the metal, electrical and steel group for Wolfsburg,
   Ingolstadt and Passau; they are grey on the map.
 

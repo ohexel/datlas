@@ -404,9 +404,10 @@ SECTOR_LATEST_KNOWN = date(2026, 3, 31)
 
 @dataclass(frozen=True)
 class SectorSourceDiscrepancy:
-    """A difference in the BA's own published figures, reviewed and documented.
-    The check accepts exactly this gap for this Land and quarter; the map
-    shows the note for the Kreis."""
+    """A reviewed gap between a Land's published figure and the sum of the
+    Kreise datlas loads for it, with its cause documented. The check accepts
+    exactly this gap for this Land and quarter; the map shows the note for
+    the Kreis and the Land."""
 
     quarter: date
     land_key: str
@@ -416,10 +417,17 @@ class SectorSourceDiscrepancy:
 
 
 # Observed on 14 Nov 2026 in the files for 31 Mar 2026: Main-Kinzig-Kreis
-# falls from 142,459 to 93,730 employees in one quarter (-34 %), in every
-# section and also by place of residence, while Hessen's total (Regionalreport
-# table 2.1 and WZ booklet) barely changes; the Kreise of Hessen fall 47,649
-# short of the Land. No other Kreis changes by more than 10 %.
+# falls from 142,459 to 93,730 employees (-34 %), and the Kreise of Hessen fall
+# 47,649 short of the Land. First taken for an error in the BA's figures; the
+# cause (found 29 Nov 2026) is a boundary change: Hanau left the Kreis on
+# 1 Jan 2026 as kreisfreie Stadt 06415 (Gemeinde 06435014 -> 06415000;
+# Destatis Gebietsänderungen 2026, 06/2026/0013-R). The BA reports each quarter
+# on the territory of its reporting date and now has 401 Kreise; datlas loads
+# only the 400 of GEOGRAPHY_VERSION, so Hanau's file (bst-reg-06415, 47,649
+# employees, equal to the gap in every section) is never downloaded.
+# The BA's figures are complete. The entry covers 31 Mar 2026 only: from the
+# 30 Jun 2026 file (due January 2027) the same gap fails check 14 until the
+# geography is updated or Hanau is mapped to its old Kreis.
 SECTOR_SOURCE_DISCREPANCIES: tuple[SectorSourceDiscrepancy, ...] = (
     SectorSourceDiscrepancy(
         quarter=date(2026, 3, 31),
@@ -427,11 +435,12 @@ SECTOR_SOURCE_DISCREPANCIES: tuple[SectorSourceDiscrepancy, ...] = (
         kreis_key="06435",
         kreise_below_land=47_649,
         note_de=(
-            "Die BA weist für diesen Kreis zum 31. März 2026 rund ein Drittel weniger "
-            "Beschäftigte aus als im Vorquartal, in allen Wirtschaftszweigen, während "
-            "die Zahl für Hessen fast gleich bleibt; die Summe der hessischen Kreise "
-            "liegt 47.649 unter dem Landeswert. Die Kreiswerte dieses Quartals sind "
-            "vermutlich unvollständig."
+            "Hanau ist seit dem 1. Januar 2026 kreisfrei und gehört nicht mehr zum "
+            "Main-Kinzig-Kreis. Die BA weist den Kreis zum 31. März 2026 ohne Hanau "
+            "aus, die Karte zeigt aber noch die Kreisgrenzen vom 31.12.2022 mit Hanau. "
+            "Die 47.649 Beschäftigten in Hanau sind deshalb im Wert für Hessen "
+            "enthalten, aber in keinem Kreis der Karte. Die Zahlen der BA sind "
+            "vollständig."
         ),
     ),
 )

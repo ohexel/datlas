@@ -176,10 +176,14 @@ The sector theme adds:
 Check 7 compared Berlin with its planning areas while datlas was part of the
 Berlin capstone; it was removed with the separation (ADR 021).
 
-The checks found one discrepancy in the BA's own figures: on 31 March 2026
-the Kreise of Hessen fall 47,649 short of the Land, because Main-Kinzig-Kreis
-drops by a third in one quarter. The values are shown as published, with a
-note on the map (ADR 020).
+The checks found one gap: on 31 March 2026 the Kreise of Hessen fall 47,649
+short of the Land. Hanau left the Main-Kinzig-Kreis on 1 January 2026 and is
+now a kreisfreie Stadt (06415). The BA reports on the boundaries of each
+reporting date, while datlas uses the 400 Kreise of 31 Dec 2022, so Hanau's
+employees are in Hessen's value but in no Kreis on the map. The values are
+shown as published, with a note on the map (ADR 020). This was first taken for
+an error in the BA's figures; it is not one. From the 30 June 2026 quarter the
+check will fail on the same gap until the geography is updated.
 
 ## Key tests
 

@@ -208,7 +208,7 @@ def upsert_sector_catalogue(connection: Connection) -> None:
 
 
 def upsert_sector_quality_notes(connection: Connection) -> None:
-    """Reviewed differences in the BA's figures (contract) as quality notes:
+    """Reviewed gaps between a Land and its Kreise (contract) as quality notes:
     on the Kreis, and on its Land, whose Kreis sum is then not used."""
     from src.ingestion.contract import SECTOR_SOURCE_DISCREPANCIES
 

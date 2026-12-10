@@ -299,7 +299,7 @@ downloads and not requested again.
 | Raw | `raw.ba_regionalreport`, `raw.ba_wz_heft` | as delivered; Regionalreport tables 2.1 and 2.3, one row per table row and quarter; WZ sheet "SVB - Tabelle I", columns 1–11 as text array |
 | Values | `normalized.indicator_value` | Kreise: 23 indicators of table 2.3 for every quarter (newest file wins); Länder and Germany: WZ total, 88 divisions, 24.1, "keine Angabe"; every value with a status |
 | Derived | `normalized.indicator_sum_component` | which WZ divisions make up each group at Land level (`wz_sum_*`, own calculations) |
-| Quality notes | `normalized.indicator_quality_note` | reviewed discrepancies in the BA's figures, from the contract; shown on the map |
+| Quality notes | `normalized.indicator_quality_note` | reviewed gaps between a Land and its Kreise, with their cause, from the contract; shown on the map |
 | Serving | `analytical.current_sectors` | newest quarter per Kreis, Land and Germany: total, manufacturing, the three groups (with `<group>_basis` at Land level: `sum_of_divisions` or `sum_of_kreise`), the share of metal, electrical and steel, the same group a year earlier, the four divisions (Land and Germany; `not_published_at_level` for Kreise), `quality_note` |
 
 | # | Check | Rule | Severity |

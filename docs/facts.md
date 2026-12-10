@@ -219,7 +219,7 @@ Checks, all passing for the file date 31 Mar 2026:
 | Comparison | Result |
 | --- | --- |
 | Identities in table 2.3 (7 rules × 400 Kreise × 5 quarters) | 0 violations |
-| Σ Kreise = Land (16 Länder × 5 quarters) | 79 exact; 1 documented discrepancy (Hessen, 31 Mar 2026: Kreise 47,649 below the Land; Main-Kinzig-Kreis -34 % in one quarter) |
+| Σ Kreise = Land (16 Länder × 5 quarters) | 79 exact; 1 documented gap (Hessen, 31 Mar 2026: Kreise 47,649 below the Land = Hanau, kreisfrei since 1 Jan 2026 and not among the 400 Kreise of 2022) |
 | Land total, Regionalreport = WZ booklet (16 × 2 quarters) | 32 exact |
 | Kreis groups vs WZ divisions per Land (4 groups × 16 × 2 quarters) | 37 exact; 74 within bounds (one side with suppressed parts); 13 not comparable (both sides); 4 documented (Hessen 2026) |
 | Germany − Σ Länder (employees not assignable to a Land) | 2,285 (31 Mar 2025), 2,160 (30 Jun 2025), 1,979 (30 Sep 2025), 1,343 (31 Dec 2025), 2,140 (31 Mar 2026); WZ booklets the same for their quarters |
