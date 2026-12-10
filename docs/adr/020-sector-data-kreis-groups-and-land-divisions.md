@@ -90,6 +90,16 @@ Hessen barely changes; the Kreise of Hessen fall 47,649 short of the Land.
 No other Kreis changes by more than 10 %. The values are published as they
 are (the terms of use forbid altering them), but not silently:
 
+> **Correction (10 Dec 2026).** This is not an error in the BA's figures.
+> Hanau left the Main-Kinzig-Kreis on 1 Jan 2026 as kreisfreie Stadt 06415
+> (Destatis Gebietsänderungen 2026, 06/2026/0013-R). The BA reports each
+> quarter on the territory of its reporting date (401 Kreise); datlas loads
+> the 400 Kreise of VG250 31.12.2022, so Hanau's file is never downloaded.
+> Hanau's 47,649 employees equal the gap in every section. The mechanism below
+> stays as decided; the contract comment and the map note now give the real
+> cause. The documented gap covers 31 Mar 2026 only, so check 14 will fail on
+> the 30 Jun 2026 file until the geography question is decided.
+
 - the contract lists the discrepancy, and the check accepts exactly this
   gap for this Land and quarter; any other gap fails it;
 - `normalized.de_indicator_quality_note` carries a note for the Kreis and
@@ -98,7 +108,8 @@ are (the terms of use forbid altering them), but not silently:
   Datenqualität").
 
 A later file that revises the quarter replaces the values (next section);
-the note then no longer applies to the newest quarter.
+the note then no longer applies to the newest quarter. (After the correction
+above, no revision is expected: the BA's figures are complete.)
 
 ### Quarters and revisions
 

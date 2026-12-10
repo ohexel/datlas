@@ -269,8 +269,8 @@ def test_run_sectors_and_sensor_respect_an_active_cooldown(monkeypatch, tmp_path
 @pytest.mark.contract
 def test_sector_totals_accept_only_documented_gaps_and_unassigned_employees() -> None:
     """Rules of check 14 (ba_sector_source_totals), on synthetic rows:
-    a reviewed discrepancy in the BA's figures passes only at its documented
-    size (Main-Kinzig-Kreis, ADR 020), Germany may exceed the Länder only by
+    a reviewed gap between a Land and its Kreise passes only at its documented
+    size (Hessen without Hanau, ADR 020), Germany may exceed the Länder only by
     employees not assignable to a Land (Gemeindedaten row, ADR 020)."""
     from src.dagster_pipeline.checks.sectors import evaluate_sector_totals
     from src.ingestion.contract import SectorSourceDiscrepancy
