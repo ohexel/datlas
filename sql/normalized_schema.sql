@@ -58,7 +58,12 @@ CREATE INDEX IF NOT EXISTS gemeinde_geometry_idx
     ON normalized.gemeinde USING gist (geometry);
 
 -- ---------------------------------------------------------------------------
--- Population (Zensus 2022 total population, reference date 2022-05-15)
+-- Population per Gemeinde and geography version (ADR 022):
+--   vg250-2022-12-31: Zensus 2022 total population (15.05.2022), statuses
+--                     census_*; the source of checks 1-3.
+--   forecast geography: the Destatis update (Fortschreibung on the basis of
+--                     Zensus 2022) from the Gemeinde list of that territory,
+--                     statuses destatis_update / no_destatis_record.
 -- NULL never means 0: population_status says why a value is missing.
 -- 'census_zero_or_set_to_zero' is defensive: no Gemeinde total in the pinned
 -- extract is '-' (the Zensus sign for 'exactly zero or set to zero'), but
@@ -69,13 +74,15 @@ CREATE TABLE IF NOT EXISTS normalized.gemeinde_population (
     geography_version text NOT NULL,
     ars text NOT NULL,
     population_total integer CHECK (population_total >= 0),
-    population_status text NOT NULL CHECK (
+    population_status text NOT NULL CONSTRAINT gemeinde_population_population_status_check CHECK (
         population_status IN (
             'census_value',
             'census_zero_or_set_to_zero',
             'no_census_record_unincorporated',
             'no_census_record',
-            'rejected_source_value'
+            'rejected_source_value',
+            'destatis_update',
+            'no_destatis_record'
         )
     ),
     source_value text,
@@ -85,11 +92,39 @@ CREATE TABLE IF NOT EXISTS normalized.gemeinde_population (
     PRIMARY KEY (geography_version, ars),
     FOREIGN KEY (geography_version, ars)
         REFERENCES normalized.gemeinde (geography_version, ars),
-    CHECK (
-        (population_status IN ('census_value', 'census_zero_or_set_to_zero'))
+    CONSTRAINT gemeinde_population_check CHECK (
+        (population_status IN ('census_value', 'census_zero_or_set_to_zero', 'destatis_update'))
         = (population_total IS NOT NULL)
     )
 );
+
+-- Installations from before ADR 022 know only the Zensus statuses.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'normalized.gemeinde_population'::regclass
+          AND conname = 'gemeinde_population_check'
+          AND pg_get_constraintdef(oid) LIKE '%destatis_update%'
+    ) THEN
+        ALTER TABLE normalized.gemeinde_population
+            DROP CONSTRAINT IF EXISTS gemeinde_population_population_status_check,
+            DROP CONSTRAINT IF EXISTS gemeinde_population_check;
+        ALTER TABLE normalized.gemeinde_population
+            ADD CONSTRAINT gemeinde_population_population_status_check CHECK (
+                population_status IN (
+                    'census_value', 'census_zero_or_set_to_zero',
+                    'no_census_record_unincorporated', 'no_census_record',
+                    'rejected_source_value', 'destatis_update', 'no_destatis_record'
+                )
+            ),
+            ADD CONSTRAINT gemeinde_population_check CHECK (
+                (population_status IN ('census_value', 'census_zero_or_set_to_zero', 'destatis_update'))
+                = (population_total IS NOT NULL)
+            );
+    END IF;
+END;
+$$;
 
 -- Published totals at every level, kept for the source-total checks.
 CREATE TABLE IF NOT EXISTS normalized.zensus_published_population (
@@ -377,6 +412,114 @@ BEGIN
     FROM normalized.gemeinde_population
     WHERE geography_version = p_geography_version;
 END;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Refresh: population of a geography version from the Destatis Gemeinde list
+-- of p_territorial_date (raw.destatis_gv), column "Bevölkerung auf Grundlage
+-- des Zensus 2022" (ADR 022, D1 b). Keys are those of the same territory, so
+-- no carrying or sharing is needed; reference_date is the list's population
+-- date (31.12. of a year).
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION normalized.refresh_population_update(
+    p_geography_version text,
+    p_territorial_date date
+) RETURNS TABLE(
+    gemeinde_count bigint,
+    destatis_value_count bigint,
+    missing_record_count bigint,
+    population_total bigint,
+    population_date date
+)
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM normalized.gemeinde WHERE geography_version = p_geography_version
+    ) THEN
+        RAISE EXCEPTION 'No Gemeinden for geography_version=%', p_geography_version;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM raw.destatis_gv
+        WHERE territorial_date = p_territorial_date AND level = 'gem'
+    ) THEN
+        RAISE EXCEPTION 'No Destatis Gemeinde list for %', p_territorial_date;
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM raw.destatis_gv
+        WHERE territorial_date = p_territorial_date AND level = 'gem'
+          AND population !~ '^[0-9]+$'
+    ) THEN
+        RAISE EXCEPTION 'Destatis Gemeinde list %: population other than digits', p_territorial_date;
+    END IF;
+
+    DELETE FROM normalized.gemeinde_population
+    WHERE geography_version = p_geography_version;
+
+    INSERT INTO normalized.gemeinde_population
+    SELECT
+        g.geography_version,
+        g.ars,
+        d.population::integer,
+        CASE WHEN d.region_key IS NULL THEN 'no_destatis_record' ELSE 'destatis_update' END,
+        d.population,
+        COALESCE(d.population_date, p_territorial_date),
+        'destatis_gv',
+        COALESCE(d.source_sha256, 'none')
+    FROM normalized.gemeinde AS g
+    LEFT JOIN raw.destatis_gv AS d
+      ON d.territorial_date = p_territorial_date
+     AND d.level = 'gem'
+     AND d.region_key = g.ars
+    WHERE g.geography_version = p_geography_version;
+
+    RETURN QUERY
+    SELECT COUNT(*),
+           COUNT(*) FILTER (WHERE p.population_status = 'destatis_update'),
+           COUNT(*) FILTER (WHERE p.population_status = 'no_destatis_record'),
+           SUM(p.population_total)::bigint,
+           MAX(p.reference_date)
+    FROM normalized.gemeinde_population AS p
+    WHERE p.geography_version = p_geography_version;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Check: per Land, Σ population of the version's Gemeinden equals Σ of every
+-- Gemeinde row of the Destatis list (which has no Land totals), so nobody is
+-- lost to a key without geometry; plus the Gemeinden without a value.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION normalized.check_population_update(
+    p_geography_version text,
+    p_territorial_date date
+) RETURNS TABLE(
+    land_key text,
+    gemeinde_sum bigint,
+    destatis_sum bigint,
+    gemeinden_without_value bigint
+)
+    LANGUAGE sql STABLE
+    AS $$
+    WITH ours AS (
+        SELECT g.land_key,
+               SUM(p.population_total)::bigint AS s,
+               COUNT(*) FILTER (WHERE p.population_total IS NULL) AS missing
+        FROM normalized.gemeinde AS g
+        LEFT JOIN normalized.gemeinde_population AS p
+          ON p.geography_version = g.geography_version AND p.ars = g.ars
+        WHERE g.geography_version = p_geography_version
+        GROUP BY 1
+    ),
+    theirs AS (
+        SELECT left(d.region_key, 2) AS land_key, SUM(d.population::bigint)::bigint AS s
+        FROM raw.destatis_gv AS d
+        WHERE d.territorial_date = p_territorial_date AND d.level = 'gem'
+          AND d.population ~ '^[0-9]+$'
+        GROUP BY 1
+    )
+    SELECT COALESCE(o.land_key, t.land_key), o.s, t.s, COALESCE(o.missing, 0)
+    FROM ours AS o FULL JOIN theirs AS t ON t.land_key = o.land_key
+    ORDER BY 1
 $$;
 
 -- ---------------------------------------------------------------------------

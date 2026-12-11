@@ -230,3 +230,80 @@ def test_static_hierarchy_is_safe_to_repeat() -> None:
                 with connection.transaction():
                     refresh("fixture_vg250_b")
             assert gemeinden() == built
+
+
+@pytest.mark.integration
+def test_population_update_takes_the_destatis_list_of_the_same_territory() -> None:
+    """ADR 022, D1 b on a fixture Land: Gemeinden get the Destatis population
+    with status destatis_update; one without a row stays NULL
+    (no_destatis_record) and the check names it; a Destatis row without
+    geometry keeps the Land sums apart."""
+    from datetime import date
+
+    from src.database.connection import database_connection
+    from src.database.normalize import apply_normalized_schema
+
+    version, day = "fixture-pop", date(2099, 9, 30)
+    square = "SRID=3035;MULTIPOLYGON(((4500000 3200000,4501000 3200000,4501000 3201000,4500000 3201000,4500000 3200000)))"
+
+    def destatis(connection, ars, population):
+        connection.execute(
+            """
+            INSERT INTO raw.destatis_gv (territorial_date, sheet_row, record_type, level,
+                region_key, ags, name, area_km2, population, population_date, source_path,
+                source_sha256, source_url, publisher, license)
+            VALUES (%s, 1, '60', 'gem', %s, %s, 'Fixgemeinde', '1.00', %s, %s, 'f', 'sha', 'f', 'f', 'f')
+            """,
+            (day, ars, ars[:5] + ars[-3:], population, date(2098, 12, 31)),
+        )
+
+    with database_connection(application_name="datlas_population_test") as connection:
+        with connection.transaction(force_rollback=True):
+            apply_normalized_schema(connection)
+            connection.execute(
+                "INSERT INTO normalized.land VALUES (%s,'99','Fixland',%s,4e6,'f')", (version, square)
+            )
+            connection.execute(
+                "INSERT INTO normalized.kreis VALUES (%s,'99001','99','Kreis','Kreis',NULL,%s,2e6,'f')",
+                (version, square),
+            )
+            for ars in ("990010000001", "990010000002", "990010000003"):
+                connection.execute(
+                    "INSERT INTO normalized.gemeinde VALUES "
+                    "(%s,%s,%s,left(%s,5),'99','G','Gemeinde',false,%s,1e6,'f')",
+                    (version, ars, ars[:5] + ars[-3:], ars, square),
+                )
+            destatis(connection, "990010000001", "1200")
+            destatis(connection, "990010000002", "34")
+            summary = connection.execute(
+                "SELECT * FROM normalized.refresh_population_update(%s, %s)", (version, day)
+            ).fetchone()
+            stored = dict(
+                ((ars, status), (total, reference))
+                for ars, total, status, reference in connection.execute(
+                    """
+                    SELECT ars, population_total, population_status, reference_date
+                    FROM normalized.gemeinde_population WHERE geography_version = %s
+                    """,
+                    (version,),
+                )
+            )
+            missing = connection.execute(
+                "SELECT * FROM normalized.check_population_update(%s, %s)", (version, day)
+            ).fetchall()
+            connection.execute(
+                "UPDATE normalized.gemeinde_population SET population_total = 0, "
+                "population_status = 'destatis_update' WHERE geography_version = %s "
+                "AND ars = '990010000003'",
+                (version,),
+            )
+            destatis(connection, "990009999999", "7")  # a Destatis key without geometry
+            lost = connection.execute(
+                "SELECT * FROM normalized.check_population_update(%s, %s)", (version, day)
+            ).fetchall()
+
+    assert summary[:4] == (3, 2, 1, 1234)
+    assert stored[("990010000001", "destatis_update")] == (1200, date(2098, 12, 31))
+    assert stored[("990010000003", "no_destatis_record")][0] is None
+    assert missing == [("99", 1234, 1234, 1)]
+    assert lost == [("99", 1234, 1241, 0)]

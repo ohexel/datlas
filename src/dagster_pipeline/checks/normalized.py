@@ -5,7 +5,12 @@ from src.dagster_pipeline.assets.normalized import (
     NORMALIZED_HIERARCHY_KEY,
     NORMALIZED_POPULATION_KEY,
 )
-from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION, GEOGRAPHY_VERSIONS
+from src.ingestion.contract import (
+    CENSUS_GEOGRAPHY_VERSION,
+    FORECAST_GEOGRAPHY_VERSION,
+    FORECAST_POPULATION_TERRITORIAL_DATE,
+    GEOGRAPHY_VERSIONS,
+)
 from src.database.normalize import zensus_source_sha256s
 
 # Gemeinden partition their Kreis in VG250; observed max relative area
@@ -146,8 +151,40 @@ def source_totals() -> dg.AssetCheckResult:
     )
 
 
+@dg.asset_check(asset=NORMALIZED_POPULATION_KEY, name="population_update_totals")
+def population_update_totals() -> dg.AssetCheckResult:
+    """The Destatis population of the forecast geography is complete."""
+    with database_connection(application_name="datlas_population_check") as connection:
+        rows = connection.execute(
+            "SELECT * FROM normalized.check_population_update(%s, %s)",
+            (FORECAST_GEOGRAPHY_VERSION, FORECAST_POPULATION_TERRITORIAL_DATE),
+        ).fetchall()
+    failures = [
+        f"Land {land}: Σ Gemeinden {ours}, Σ Destatis list {theirs}, {missing} without value"
+        for land, ours, theirs, missing in rows
+        if ours is None or theirs is None or ours != theirs or missing
+    ]
+    return dg.AssetCheckResult(
+        passed=len(rows) == 16 and not failures,
+        metadata={
+            "geography_version": FORECAST_GEOGRAPHY_VERSION,
+            "destatis_list": FORECAST_POPULATION_TERRITORIAL_DATE.isoformat(),
+            "laender": len(rows),
+            "germany": sum(r[1] or 0 for r in rows),
+            "failures": failures,
+        },
+        description=(
+            "Forecast geography (ADR 022): every Gemeinde has a population from "
+            "the Destatis list, and per Land the Gemeinden sum to all Gemeinde "
+            "rows of the list (the list has no Land totals), so nobody is lost "
+            "to a Destatis key without geometry."
+        ),
+    )
+
+
 NORMALIZED_CHECKS = [
     key_coverage,
     hierarchy_integrity,
     source_totals,
+    population_update_totals,
 ]
