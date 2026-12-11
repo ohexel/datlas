@@ -32,11 +32,16 @@ def test_no_source_data_in_git() -> None:
 @pytest.mark.contract
 def test_public_page_shows_the_required_attribution() -> None:
     html, script = _page()
-    # BKG VG250 and Zensus 2022: dl-de/by-2-0 with the prescribed wording.
-    assert "© GeoBasis-DE / BKG 2022 (Daten verändert)" in html
+    # BKG VG250 (2025 and 2026 vintages, the boundaries on the map):
+    # dl-de/by-2-0 with the prescribed wording and the list of data sources.
+    # The map shows no Zensus figure any more (ADR 022): the population is
+    # the Destatis Gemeinde list, with source as its terms require.
+    assert "© BKG 2026 (Daten verändert)" in html and "© BKG 2026 (Daten verändert)" in script
     assert "https://www.bkg.bund.de" in html
-    assert "Zensus 2022, © Statistische Ämter des Bundes und der Länder" in html
-    assert html.count("dl-de/by-2-0") >= 2
+    assert "datenquellen_vg_nuts.pdf" in html
+    assert html.count("dl-de/by-2-0") >= 1
+    assert "© Statistisches Bundesamt" in html and "(Destatis), 2026" in html
+    assert "Zensus 2022, ©" not in html
     # DWD forecast.
     assert "Deutscher Wetterdienst" in html
     # BA terms of use: name the source, link its statistics homepage, mark

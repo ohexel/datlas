@@ -5,12 +5,15 @@ serve it locally.
 
 Two kinds of data are written to <output>/data/:
 
-* <geography_version>.pmtiles: Land, Kreis and Gemeinde outlines from
-  normalized.de_* (VG250 31.12.2022), carrying only their regional key.
-  Built once with tippecanoe; reused until the geography version changes
-  or --rebuild-tiles is given. Never rebuilt per forecast run.
-* values.json: the current complete forecast run (analytical.current_*),
-  keyed by regional code and joined client-side.
+* <geography_version>.pmtiles: Land, Kreis and Gemeinde outlines of one
+  geography version (normalized.land/kreis/gemeinde), carrying only their
+  regional key. One file per version a theme uses (ADR 022): each theme is
+  drawn on the territory of its own reference date. Built once with
+  tippecanoe; reused until --rebuild-tiles is given. Never rebuilt per
+  forecast run.
+* values.json, employment.json, sectors.json: one per theme, keyed by
+  regional code and joined client-side; each names its geography_version,
+  its tiles file and the names of its regions.
 
 The serving web host must answer HTTP Range requests (PMTiles); the local
 preview (src/preview_server.py) does.
@@ -30,7 +33,7 @@ import tempfile
 import psycopg
 
 from src.database.connection import database_connection
-from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION, VG250_2022_12_31
+from src.ingestion.contract import geography_version as geography
 from src.preview_server import serve_dashboard
 
 
@@ -39,11 +42,22 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DASHBOARD_SOURCE = PROJECT_ROOT / "web" / "germany-dashboard"
 PUBLIC_ASSETS = ("index.html", "styles.css", "app.js")
 EXPECTED_LEAD_COUNT = 25
-EXPECTED_COUNTS = {
-    "lan": VG250_2022_12_31.feature_counts["lan"][1],
-    "krs": VG250_2022_12_31.feature_counts["krs"][1],
-    "gem": VG250_2022_12_31.feature_counts["gem"][1],
-}
+# Schema of each JSON file; the page refuses any other. values.json 3,
+# employment.json and sectors.json 2: geography_version and tiles per file,
+# region names in every file (ADR 022).
+VALUES_SCHEMA = 3
+EMPLOYMENT_SCHEMA = 2
+SECTORS_SCHEMA = 2
+
+
+def expected_counts(version: str) -> dict[str, int]:
+    """Länder, Kreise and Gemeinden of a geography version (VG250 contract)."""
+    counts = geography(version).vg250.feature_counts
+    return {level: counts[level][1] for level in ("lan", "krs", "gem")}
+
+
+def tiles_name(version: str) -> str:
+    return f"{version}.pmtiles"
 TILE_MIN_ZOOM = 4
 TILE_MAX_ZOOM = 10
 
@@ -176,7 +190,7 @@ SELECT level, region_key, reference_date,
        """ + ",\n       ".join(f"{m}, {m}_status" for m in SECTOR_MEASURES) + """,
        metal_electrical_steel_share, metal_electrical_steel_share_status,
        """ + ", ".join(f"{g}_basis" for g in SECTOR_GROUPS) + """,
-       quality_note
+       quality_note, geography_version
 FROM analytical.current_sectors
 ORDER BY level, region_key
 """
@@ -187,6 +201,29 @@ SECTOR_STATUSES = frozenset(
 
 KREIS_TYPE_QUERY = """
 SELECT kreis_key, kreis_type FROM normalized.kreis WHERE geography_version = %s
+"""
+
+# Names and parents of every region of a version, for the themes whose views
+# carry keys only (the page names a region from the file of the shown theme).
+REGION_NAME_QUERIES = {
+    "lan": """
+        SELECT land_key, land_name, NULL, NULL, NULL
+        FROM normalized.land WHERE geography_version = %s
+    """,
+    "krs": """
+        SELECT kreis_key, kreis_name, kreis_type, NULL, land_key
+        FROM normalized.kreis WHERE geography_version = %s
+    """,
+    "gem": """
+        SELECT ars, gemeinde_name, gemeinde_type, kreis_key, land_key
+        FROM normalized.gemeinde WHERE geography_version = %s
+    """,
+}
+TYPE_KEY = {"krs": "kreis_type", "gem": "gemeinde_type"}
+
+POPULATION_DATE_QUERY = """
+SELECT DISTINCT reference_date FROM normalized.gemeinde_population
+WHERE geography_version = %s AND population_total IS NOT NULL
 """
 
 # ---------------------------------------------------------------------------
@@ -203,6 +240,43 @@ def _round(value: object, digits: int = 2) -> float | None:
 
 def _berlin_label(value: datetime) -> str:
     return value.strftime("%Y-%m-%dT%H:%M")
+
+
+def add_region_names(
+    connection: psycopg.Connection, version: str, by_level: dict[str, dict[str, dict[str, object]]]
+) -> None:
+    """Put name, type and parent keys in front of each record of by_level."""
+    for level, records in by_level.items():
+        if level not in REGION_NAME_QUERIES:
+            continue
+        names = {
+            key: (name, kind, kreis, land)
+            for key, name, kind, kreis, land in connection.execute(
+                REGION_NAME_QUERIES[level], (version,)
+            )
+        }
+        for key, record in list(records.items()):
+            if key not in names:
+                raise ValueError(f"{level} {key}: not in geography {version}")
+            name, kind, kreis, land = names[key]
+            head: dict[str, object] = {"name": name}
+            if kind is not None:
+                head[TYPE_KEY[level]] = kind
+            if kreis is not None:
+                head["kreis_key"] = kreis
+            if land is not None:
+                head["land_key"] = land
+            records[key] = {**head, **record}
+
+
+def check_counts(theme: str, version: str, by_level: dict[str, dict], levels: tuple[str, ...]) -> None:
+    expected = expected_counts(version)
+    for level in levels:
+        if len(by_level[level]) != expected[level]:
+            raise ValueError(
+                f"{theme} {level}: {len(by_level[level])} regions, "
+                f"expected {expected[level]} on {version}"
+            )
 
 
 def summary_records(rows: list[tuple]) -> dict[str, dict[str, object]]:
@@ -275,10 +349,16 @@ def collect_values(connection: psycopg.Connection) -> dict[str, object]:
 
     by_level = {"gem": gemeinden, "krs": kreise, "lan": laender}
     for level, records in by_level.items():
-        if len(records) != EXPECTED_COUNTS[level]:
+        if len(records) != expected_counts(geography_version)[level]:
             raise ValueError(
-                f"{level}: {len(records)} regions, expected {EXPECTED_COUNTS[level]}"
+                f"{level}: {len(records)} regions, "
+                f"expected {expected_counts(geography_version)[level]}"
             )
+    population_dates = [
+        row[0] for row in connection.execute(POPULATION_DATE_QUERY, (geography_version,))
+    ]
+    if len(population_dates) != 1:
+        raise ValueError(f"population of {geography_version}: dates {population_dates}")
 
     bund_row = connection.execute(BUND_QUERY).fetchone()
     bund: dict[str, object] = {}
@@ -289,9 +369,10 @@ def collect_values(connection: psycopg.Connection) -> dict[str, object]:
         bund[lead_hour_key(field)] = int(hour)
     bund["population_total"] = leads[0][7]
     return {
-        "schema": 2,
+        "schema": VALUES_SCHEMA,
         "geography_version": geography_version,
-        "tiles": f"{geography_version}.pmtiles",
+        "tiles": tiles_name(geography_version),
+        "population_reference_date": population_dates[0].isoformat(),
         "run_time_utc": run_time.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
         "run_time_berlin": _berlin_label(run_time.astimezone(_berlin_zone())),
         "valid_times_berlin": berlin_times,
@@ -338,7 +419,7 @@ def sector_record(row: tuple) -> dict[str, object]:
     measures = row[3:3 + width]
     share, share_status = row[3 + width:5 + width]
     bases = row[5 + width:5 + width + len(SECTOR_GROUPS)]
-    quality_note = row[5 + width + len(SECTOR_GROUPS)]
+    quality_note = row[5 + width + len(SECTOR_GROUPS)]  # geography_version follows
     record: dict[str, object] = {}
     basis = {group: value for group, value in zip(SECTOR_GROUPS, bases) if value}
     if basis:
@@ -375,16 +456,17 @@ def collect_sectors(connection: psycopg.Connection) -> dict[str, object] | None:
         return None
     by_level: dict[str, dict[str, dict[str, object]]] = {"sta": {}, "lan": {}, "krs": {}}
     dates: dict[str, set] = {"krs": set(), "lan": set()}
+    versions = {row[-1] for row in rows if row[0] == "krs"}
+    if len(versions) != 1:
+        raise ValueError(f"sectors: Kreise on {versions or 'no'} geography versions")
+    (version,) = versions
     for row in rows:
         by_level[row[0]][row[1]] = sector_record(row)
         dates["krs" if row[0] == "krs" else "lan"].add(row[2])
-    for level in ("lan", "krs"):
-        if len(by_level[level]) != EXPECTED_COUNTS[level]:
-            raise ValueError(
-                f"sectors {level}: {len(by_level[level])} regions, expected {EXPECTED_COUNTS[level]}"
-            )
+    check_counts("sectors", version, by_level, ("lan", "krs"))
     if list(by_level["sta"]) != ["DG"] or len(dates["krs"]) != 1 or len(dates["lan"]) != 1:
         raise ValueError(f"sectors: unexpected Germany row or dates {dates}")
+    add_region_names(connection, version, by_level)
     sources = {
         code: {"title": title, "publisher": publisher, "citation": citation, "homepage": homepage}
         for code, title, publisher, citation, homepage in connection.execute(
@@ -396,9 +478,10 @@ def collect_sectors(connection: psycopg.Connection) -> dict[str, object] | None:
         )
     }
     return {
-        "schema": 1,
+        "schema": SECTORS_SCHEMA,
         "theme": "sectors",
-        "geography_version": CENSUS_GEOGRAPHY_VERSION,
+        "geography_version": version,
+        "tiles": tiles_name(version),
         "kreis_reference_date": next(iter(dates["krs"])).isoformat(),
         "land_reference_date": next(iter(dates["lan"])).isoformat(),
         "sources": sources,
@@ -421,23 +504,20 @@ def collect_employment(connection: psycopg.Connection) -> dict[str, object] | No
         return None
     reference_dates = {row[2] for row in rows}
     geography_versions = {row[3] for row in rows}
-    if len(reference_dates) != 1 or geography_versions != {CENSUS_GEOGRAPHY_VERSION}:
+    if len(reference_dates) != 1 or len(geography_versions) != 1:
         raise ValueError(
             f"employment view mixes {reference_dates} / {geography_versions}"
         )
+    (version,) = geography_versions
     by_level: dict[str, dict[str, dict[str, object]]] = {
         "sta": {}, "lan": {}, "krs": {}, "gem": {}
     }
     for row in rows:
         by_level[row[0]][row[1]] = employment_record(row)
-    for level in ("lan", "krs", "gem"):
-        if len(by_level[level]) != EXPECTED_COUNTS[level]:
-            raise ValueError(
-                f"employment {level}: {len(by_level[level])} regions, "
-                f"expected {EXPECTED_COUNTS[level]}"
-            )
+    check_counts("employment", version, by_level, ("lan", "krs", "gem"))
     if list(by_level["sta"]) != ["DG"]:
         raise ValueError("employment: expected exactly one Germany row")
+    add_region_names(connection, version, by_level)
     source = connection.execute(
         """
         SELECT title, publisher, citation, homepage
@@ -446,9 +526,10 @@ def collect_employment(connection: psycopg.Connection) -> dict[str, object] | No
     ).fetchone()
     (reference_date,) = reference_dates
     return {
-        "schema": 1,
+        "schema": EMPLOYMENT_SCHEMA,
         "theme": "employment",
-        "geography_version": CENSUS_GEOGRAPHY_VERSION,
+        "geography_version": version,
+        "tiles": tiles_name(version),
         "reference_date": reference_date.isoformat(),
         "source": {
             "title": source[0],
@@ -486,10 +567,19 @@ def write_geometry_layers(
                            "geometry": json.loads(geometry)}
                 handle.write(json.dumps(feature, separators=(",", ":")) + "\n")
                 count += 1
-        if count != EXPECTED_COUNTS[level]:
-            raise ValueError(f"{level}: {count} outlines, expected {EXPECTED_COUNTS[level]}")
+        if count != expected_counts(geography_version)[level]:
+            raise ValueError(
+                f"{level}: {count} outlines, expected "
+                f"{expected_counts(geography_version)[level]} on {geography_version}"
+            )
         paths[level] = path
     return paths
+
+
+def tile_attribution(version: str) -> str:
+    """The BKG wording of the version's VG250 vintage, with the licence."""
+    attribution = geography(version).vg250.attribution
+    return attribution if "dl-de/by-2-0" in attribution else f"{attribution}, dl-de/by-2-0"
 
 
 def build_tiles(connection: psycopg.Connection, destination: Path,
@@ -518,8 +608,7 @@ def build_tiles(connection: psycopg.Connection, destination: Path,
             "--detect-shared-borders",
             "--no-tiny-polygon-reduction",
             "--name", f"Germany administrative units {geography_version}",
-            "--attribution",
-            "© GeoBasis-DE / BKG 2022 (Daten verändert), dl-de/by-2-0",
+            "--attribution", tile_attribution(geography_version),
         ]
         for level, path in layers.items():
             command += ["--named-layer", f"{level}:{path}"]
@@ -567,16 +656,18 @@ def export_germany_dashboard(
         values = collect_values(connection)
         employment = collect_employment(connection)
         sectors = collect_sectors(connection)
-        if values["geography_version"] != CENSUS_GEOGRAPHY_VERSION:
-            raise ValueError(
-                f"current run uses {values['geography_version']}, "
-                f"code expects {CENSUS_GEOGRAPHY_VERSION}"
-            )
-        tiles = data_dir / str(values["tiles"])
-        if rebuild_tiles or not tiles.exists():
-            result.update(build_tiles(connection, tiles, CENSUS_GEOGRAPHY_VERSION))
-        else:
-            result.update({"tiles_built": False, "tiles_bytes": tiles.stat().st_size})
+        # One tile file per geography version a theme is drawn on.
+        versions = sorted(
+            {str(theme["geography_version"]) for theme in (values, employment, sectors) if theme}
+        )
+        tiles: dict[str, object] = {}
+        for version in versions:
+            path = data_dir / tiles_name(version)
+            if rebuild_tiles or not path.exists():
+                built = build_tiles(connection, path, version)
+            else:
+                built = {"tiles_built": False, "tiles_bytes": path.stat().st_size}
+            tiles[str(path.relative_to(destination))] = built
 
     write_json_atomic(data_dir / "values.json", values)
     if employment is None:
@@ -600,7 +691,11 @@ def export_germany_dashboard(
     result.update(
         {
             "run_time_utc": values["run_time_utc"],
-            "tiles": str(tiles.relative_to(destination)),
+            "tiles": tiles,
+            "geography_versions": {
+                theme["theme"] if "theme" in theme else "temperature": theme["geography_version"]
+                for theme in (values, employment, sectors) if theme
+            },
             "values_bytes": (data_dir / "values.json").stat().st_size,
             "regions": {level: len(values[level]) for level in ("lan", "krs", "gem")},
         }

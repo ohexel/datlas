@@ -5,18 +5,21 @@ only; writes nothing.
     uv run --env-file .env python -m pytest -m acceptance tests/test_acceptance.py
 """
 
+from datetime import date
+
 import pytest
 
 from src.database.connection import database_connection
-from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION, VG250_2022_12_31
+from src.ingestion.contract import (
+    FORECAST_GEOGRAPHY_VERSION,
+    geography_for,
+    geography_version,
+)
 
 
 pytestmark = pytest.mark.acceptance
 
 LEAD_TIMES = 25
-LAENDER = VG250_2022_12_31.feature_counts["lan"][1]
-KREISE = VG250_2022_12_31.feature_counts["krs"][1]
-GEMEINDEN = VG250_2022_12_31.feature_counts["gem"][1]
 # Roll-up identities: floating-point summation order only.
 ROLLUP_TOLERANCE_C = 1e-9
 
@@ -38,11 +41,22 @@ def _regions_on(day, table: str) -> int:
     return geography_for(day).vg250.feature_counts[{"kreis": "krs", "land": "lan"}[table]][1]
 
 
-# Until WP9 of ADR 022, the export still draws every theme on the 2022 tiles
-# and refuses data on another geography.
-EXPORT_PER_VERSION_PENDING = pytest.mark.xfail(
-    reason="ADR 022 WP9: export and tiles per geography version", strict=True
-)
+def _counts(version: str) -> tuple[int, int, int]:
+    """Länder, Kreise and Gemeinden of a geography version."""
+    counts = geography_version(version).vg250.feature_counts
+    return counts["lan"][1], counts["krs"][1], counts["gem"][1]
+
+
+def _names_every_region(export: dict, levels: tuple[str, ...]) -> None:
+    """Each theme file names its own regions (ADR 022, WP9): the page reads
+    names and parents from the file of the shown theme."""
+    for level in levels:
+        for key, record in export[level].items():
+            assert record["name"], (level, key)
+            if level == "krs":
+                assert record["land_key"] in export["lan"], key
+            if level == "gem":
+                assert record["kreis_key"] in export["krs"], key
 
 
 def test_all_checks_pass_on_installed_data() -> None:
@@ -143,7 +157,6 @@ def test_rollups_are_consistent_across_levels() -> None:
     assert population == 83_467_117
 
 
-@EXPORT_PER_VERSION_PENDING
 def test_map_values_export_is_complete_for_the_current_run() -> None:
     from src.export_germany_dashboard import collect_values
 
@@ -153,12 +166,18 @@ def test_map_values_export_is_complete_for_the_current_run() -> None:
             "SELECT run_time_utc FROM analytical.current_run"
         ).fetchone()[0]
     assert values["run_time_utc"] == current.strftime("%Y-%m-%dT%H:%MZ")
-    assert values["tiles"] == f"{CENSUS_GEOGRAPHY_VERSION}.pmtiles"
+    assert values["schema"] == 3
+    assert values["geography_version"] == FORECAST_GEOGRAPHY_VERSION
+    assert values["tiles"] == f"{FORECAST_GEOGRAPHY_VERSION}.pmtiles"
     assert len(values["valid_times_berlin"]) == LEAD_TIMES
-    assert (len(values["lan"]), len(values["krs"]), len(values["gem"])) == (
-        LAENDER, KREISE, GEMEINDEN,
+    assert (len(values["lan"]), len(values["krs"]), len(values["gem"])) == _counts(
+        FORECAST_GEOGRAPHY_VERSION
     )
-    assert values["bund"]["population_total"] == 82_711_282
+    _names_every_region(values, ("lan", "krs", "gem"))
+    assert values["krs"]["06415"]["name"] == "Hanau"
+    # Destatis update on 31.12.2025 (ADR 022, D1 b).
+    assert values["population_reference_date"] == "2025-12-31"
+    assert values["bund"]["population_total"] == 83_467_117
     # Minima for the Höchst-/Tiefstwerte switch: present everywhere, never
     # above the maximum of the same measure.
     for level in ("gem", "krs", "lan"):
@@ -227,16 +246,18 @@ def test_employment_view_covers_every_region_with_an_explicit_status() -> None:
     assert mismatches == 0
 
 
-@EXPORT_PER_VERSION_PENDING
 def test_employment_export_is_complete() -> None:
     from src.export_germany_dashboard import collect_employment
 
     with database_connection(application_name="datlas_acceptance") as connection:
         employment = collect_employment(connection)
     assert employment is not None
-    assert (len(employment["lan"]), len(employment["krs"]), len(employment["gem"])) == (
-        LAENDER, KREISE, GEMEINDEN,
-    )
+    # On the geography of its reference date, not the forecast's.
+    version = geography_for(date.fromisoformat(employment["reference_date"])).version
+    assert employment["schema"] == 2
+    assert (employment["geography_version"], employment["tiles"]) == (version, f"{version}.pmtiles")
+    assert (len(employment["lan"]), len(employment["krs"]), len(employment["gem"])) == _counts(version)
+    _names_every_region(employment, ("lan", "krs", "gem"))
     bund = employment["bund"]
     assert bund["jobs_ratio_status"] == "value"
     assert bund["employees_workplace"] >= sum(
@@ -332,14 +353,17 @@ def test_year_on_year_change_is_withheld_only_where_a_kreis_changed_territory() 
     assert all(previous is None for _, previous in withheld)
 
 
-@EXPORT_PER_VERSION_PENDING
 def test_sector_export_is_complete() -> None:
     from src.export_germany_dashboard import collect_sectors
 
     with database_connection(application_name="datlas_acceptance") as connection:
         sectors = collect_sectors(connection)
     assert sectors is not None
-    assert (len(sectors["lan"]), len(sectors["krs"])) == (LAENDER, KREISE)
+    version = geography_for(date.fromisoformat(sectors["kreis_reference_date"])).version
+    assert sectors["schema"] == 2
+    assert (sectors["geography_version"], sectors["tiles"]) == (version, f"{version}.pmtiles")
+    assert (len(sectors["lan"]), len(sectors["krs"])) == _counts(version)[:2]
+    _names_every_region(sectors, ("lan", "krs"))
     bund = sectors["bund"]
     for measure in ("motor_vehicles", "machinery", "chemicals", "steel", "metal_electrical_steel"):
         assert bund[measure] is not None and bund[measure] < bund["employees_total"]
