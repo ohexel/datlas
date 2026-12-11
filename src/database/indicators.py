@@ -18,7 +18,7 @@ from src.ingestion.contract import (
     BA_ADDITIVE_INDICATORS,
     BA_GEMEINDEDATEN_CONTRACT,
     BA_INDICATORS,
-    CENSUS_GEOGRAPHY_VERSION,
+    geography_for,
 )
 
 
@@ -88,8 +88,11 @@ def upsert_ba_catalogue(connection: Connection) -> None:
 
 def refresh_ba_indicators(
     reference_date: date,
-    geography_version: str = CENSUS_GEOGRAPHY_VERSION,
+    geography_version: str | None = None,
 ) -> IndicatorRefreshSummary:
+    """BA Gemeindedaten of one reference date on the geography verified for
+    that date (ADR 022), replacing the date's rows under any other version."""
+    geography_version = geography_version or geography_for(reference_date).version
     with database_connection(application_name="datlas_indicators") as connection:
         apply_indicator_schema(connection)
         upsert_ba_catalogue(connection)

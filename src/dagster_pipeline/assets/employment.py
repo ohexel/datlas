@@ -17,7 +17,7 @@ from src.ingestion.ba_gemeindedaten import (
     acquire_ba_gemeindedaten,
     load_ba_gemeindedaten_raw,
 )
-from src.ingestion.contract import BA_GEMEINDEDATEN_CONTRACT, CENSUS_GEOGRAPHY_VERSION
+from src.ingestion.contract import BA_GEMEINDEDATEN_CONTRACT
 from src.database.indicators import refresh_ba_indicators
 
 
@@ -63,8 +63,9 @@ def raw_ba_gemeindedaten(
     deps=[RAW_BA_GEMEINDEDATEN_KEY, NORMALIZED_HIERARCHY_KEY],
     group_name=EMPLOYMENT_GROUP,
     description=(
-        "normalized.indicator_value: BA values on the Germany hierarchy, "
-        "one row per region, level, indicator and reference date, with an "
+        "normalized.indicator_value: BA values on the geography verified for "
+        "the reference date (ADR 022), one row per region, level, indicator "
+        "and reference date, with an "
         "explicit status (value, suppressed, not_reported). Served by "
         "analytical.current_employment."
     ),
@@ -72,9 +73,7 @@ def raw_ba_gemeindedaten(
 def normalized_indicator_value(
     context: dg.AssetExecutionContext, config: BaGemeindedatenConfig
 ) -> None:
-    summary = refresh_ba_indicators(
-        date.fromisoformat(config.reference_date), CENSUS_GEOGRAPHY_VERSION
-    )
+    summary = refresh_ba_indicators(date.fromisoformat(config.reference_date))
     context.add_output_metadata(asdict(summary))
 
 

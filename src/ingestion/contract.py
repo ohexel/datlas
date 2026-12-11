@@ -359,9 +359,10 @@ class BaVintage:
     gemeinde_rows: int
     kreis_rows: int
     regierungsbezirk_rows: int
-    # BA keys (territorial status of the reference date) without a VG250 match
+    # Both on the geography verified for the reference date (ADR 022):
+    # BA Gemeinde keys without a Gemeinde of that geography
     gemeinden_without_geography: frozenset[str]
-    # incorporated VG250 Gemeinden absent from the BA file (merged after 2022)
+    # incorporated Gemeinden of that geography without a BA row
     geography_without_source: frozenset[str]
 
 
@@ -496,21 +497,12 @@ BA_GEMEINDEDATEN_CONTRACT = BaGemeindedatenContract(
             gemeinde_rows=10_752,
             kreis_rows=294,
             regierungsbezirk_rows=20,
-            gemeinden_without_geography=frozenset(
-                {"07232503", "14522275", "16061119", "16076094"}
-            ),
-            geography_without_source=frozenset(
-                {
-                    "01059101", "01059141", "06635005", "07232004", "07232089",
-                    "07232096", "13071017", "13071114", "14522450", "14522620",
-                    "16061007", "16061028", "16061039", "16061049", "16061065",
-                    "16061067", "16061068", "16061077", "16061084", "16061091",
-                    "16061096", "16061097", "16061111", "16063028", "16063037",
-                    "16064014", "16064055", "16064058", "16064072", "16064073",
-                    "16066073", "16067036", "16068043", "16071077", "16076004",
-                    "16076026", "16076038", "16076084",
-                }
-            ),
+            # On vg250-2025-12-31, the geography of 30.06.2025 (ADR 022), every
+            # BA key has a Gemeinde. The one Gemeinde without a BA row is
+            # Ammeldingen an der Our (07232004, 18 residents in Zensus 2022;
+            # not Ammeldingen bei Neuerburg, 07232005). Check the next vintage.
+            gemeinden_without_geography=frozenset(),
+            geography_without_source=frozenset({"07232004"}),
         ),
     ),
 )

@@ -15,7 +15,7 @@ from src.dagster_pipeline.assets.employment import (
     NORMALIZED_INDICATOR_VALUE_KEY,
     RAW_BA_GEMEINDEDATEN_KEY,
 )
-from src.ingestion.contract import BA_GEMEINDEDATEN_CONTRACT, CENSUS_GEOGRAPHY_VERSION
+from src.ingestion.contract import BA_GEMEINDEDATEN_CONTRACT, geography_for
 from src.database.indicators import latest_loaded_reference_date
 
 
@@ -134,10 +134,20 @@ def ba_key_coverage() -> dg.AssetCheckResult:
     """BA Gemeinde keys against the hierarchy; documented exceptions only."""
     with database_connection(application_name="datlas_ba_check") as connection:
         reference_date = _reference_date(connection)
+        geography = geography_for(reference_date).version
         rows = connection.execute(
             "SELECT * FROM normalized.check_ba_key_coverage(%s, %s)",
-            (reference_date, CENSUS_GEOGRAPHY_VERSION),
+            (reference_date, geography),
         ).fetchall()
+        copies = connection.execute(
+            """
+            SELECT array_agg(DISTINCT d.geography_version)
+            FROM normalized.indicator_value AS d
+            JOIN normalized.indicator AS i USING (indicator_code)
+            WHERE i.source_code = 'ba_gemeindedaten' AND d.reference_date = %s
+            """,
+            (reference_date,),
+        ).fetchone()[0] or []
 
     known = BA_GEMEINDEDATEN_CONTRACT.vintage(reference_date)
     documented = {
@@ -159,11 +169,13 @@ def ba_key_coverage() -> dg.AssetCheckResult:
         for key in keys
         if not any(r[0] == issue and r[2] == key for r in rows)
     )
+    if copies != [geography]:
+        blocking.insert(0, f"values stored under {copies}, expected only {geography}")
     return dg.AssetCheckResult(
         passed=not blocking and not missing_documented,
         metadata={
             "reference_date": reference_date.isoformat(),
-            "geography_version": CENSUS_GEOGRAPHY_VERSION,
+            "geography_version": geography,
             "issue_counts": dict(Counter(row[0] for row in rows)),
             "blocking": blocking[:MAX_LISTED],
             "documented_exceptions_not_seen": missing_documented,
@@ -171,10 +183,11 @@ def ba_key_coverage() -> dg.AssetCheckResult:
         },
         description=(
             "Lists every BA region without a counterpart in the hierarchy and "
-            "every region of the hierarchy without a BA row. Expected: "
-            "unincorporated areas (no employees reported) and the Gemeinden "
-            "changed by mergers after the geography version, as listed in the "
-            "contract for this vintage. Anything else, and every Kreis or "
+            "every region of the geography verified for the reference date "
+            "(ADR 022) without a BA row, and requires the values to be stored "
+            "under that version only. Expected: unincorporated areas (no "
+            "employees reported) and the exceptions listed in the contract "
+            "for this vintage. Anything else, and every Kreis or "
             "Land, is blocking; a new vintage therefore needs its changes "
             "reviewed before this check passes."
         ),

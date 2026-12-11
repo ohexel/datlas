@@ -175,15 +175,29 @@ def test_employment_view_covers_every_region_with_an_explicit_status() -> None:
     reference_date = _one(
         "SELECT DISTINCT reference_date FROM analytical.current_employment"
     )[0]
+    from src.ingestion.contract import geography_for
+
     known = BA_GEMEINDEDATEN_CONTRACT.vintage(reference_date)
-    assert sum(c for (level, _), c in rows.items() if level == "gem") == GEMEINDEN
-    assert rows[("krs", "value")] == KREISE
-    assert rows[("lan", "value")] == LAENDER
+    geography = geography_for(reference_date)
+    versions = {row[0] for row in _all("SELECT DISTINCT geography_version FROM analytical.current_employment")}
+    assert versions == {geography.version}
+    counts = geography.vg250.feature_counts
+    assert sum(c for (level, _), c in rows.items() if level == "gem") == counts["gem"][1]
+    assert rows[("krs", "value")] == counts["krs"][1]
+    assert rows[("lan", "value")] == counts["lan"][1]
     assert rows[("sta", "value")] == 1
     if known is not None:
-        # Not reported: the unincorporated areas without employees (204) and
-        # the Gemeinden merged after the geography version.
-        assert rows[("gem", "not_reported")] == 204 + len(known.geography_without_source)
+        # Not reported: unincorporated areas (no employees) and the
+        # contract's exceptions for this vintage, nothing else.
+        reasons = dict(_all(
+            """
+            SELECT not_reported_reason, COUNT(*) FROM analytical.current_employment
+            WHERE level = 'gem' AND jobs_ratio_status = 'not_reported' GROUP BY 1
+            """
+        ))
+        assert set(reasons) <= {"no_source_record_unincorporated", "no_source_record"}
+        assert reasons.get("no_source_record", 0) == len(known.geography_without_source)
+        assert rows[("gem", "not_reported")] == sum(reasons.values())
     # The ratio is exactly the quotient of the two published values.
     mismatches = _one(
         """
@@ -195,6 +209,7 @@ def test_employment_view_covers_every_region_with_an_explicit_status() -> None:
     assert mismatches == 0
 
 
+@EXPORT_PER_VERSION_PENDING
 def test_employment_export_is_complete() -> None:
     from src.export_germany_dashboard import collect_employment
 

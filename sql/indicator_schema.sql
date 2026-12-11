@@ -97,6 +97,12 @@ CREATE TABLE IF NOT EXISTS normalized.indicator_value (
     CHECK ((value_status = 'not_reported') = (status_reason IS NOT NULL))
 );
 
+-- One geography version per region, indicator and reference date (ADR 022):
+-- a value is stored on the geography of its own date only, so a reload on
+-- another version must replace the old rows, never add a second copy.
+CREATE UNIQUE INDEX IF NOT EXISTS indicator_value_one_version_idx
+    ON normalized.indicator_value (level, region_key, indicator_code, reference_date);
+
 CREATE INDEX IF NOT EXISTS indicator_value_vintage_idx
     ON normalized.indicator_value (indicator_code, reference_date);
 
@@ -175,12 +181,12 @@ BEGIN
         RAISE EXCEPTION 'BA values other than digits or * for %', p_reference_date;
     END IF;
 
+    -- Rows of this date under any version: one version per date (ADR 022).
     DELETE FROM normalized.indicator_value AS d
     USING normalized.indicator AS i
     WHERE d.indicator_code = i.indicator_code
       AND i.source_code = 'ba_gemeindedaten'
-      AND d.reference_date = p_reference_date
-      AND d.geography_version = p_geography_version;
+      AND d.reference_date = p_reference_date;
 
     INSERT INTO normalized.indicator_value (
         geography_version, level, region_key, indicator_code, reference_date,
@@ -438,9 +444,9 @@ CREATE OR REPLACE FUNCTION normalized.check_ba_identities(
 $$;
 
 -- ---------------------------------------------------------------------------
--- Serving: the newest reference date of the BA source on the newest
--- geography version, one row per region and level, with the measures the
--- map shows. jobs_ratio (employees at place of work / employees at place of
+-- Serving: the newest reference date of the BA source, on the geography
+-- version of that date (ADR 022: one version per date), one row per region
+-- and level, with the measures the map shows. jobs_ratio (employees at place of work / employees at place of
 -- residence) is this project's own calculation from two published values.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE VIEW normalized.current_indicator_vintage AS
@@ -448,7 +454,7 @@ SELECT DISTINCT ON (i.source_code)
     i.source_code, d.reference_date, d.geography_version
 FROM normalized.indicator_value AS d
 JOIN normalized.indicator AS i USING (indicator_code)
-ORDER BY i.source_code, d.reference_date DESC, d.geography_version DESC;
+ORDER BY i.source_code, d.reference_date DESC;
 
 CREATE OR REPLACE VIEW analytical.current_employment AS
 WITH vintage AS (
