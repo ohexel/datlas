@@ -5,11 +5,16 @@ import dagster as dg
 from src.dagster_pipeline.groups import STATIC_GROUP
 
 from src.dagster_pipeline.assets.raw import (
+    RAW_DESTATIS_GV_KEY,
     RAW_VG250_KEY,
     RAW_ZENSUS2022_POPULATION_KEY,
 )
 from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION, GEOGRAPHY_VERSIONS
-from src.database.normalize import refresh_hierarchy, refresh_population
+from src.database.normalize import (
+    refresh_hierarchy,
+    refresh_population,
+    refresh_population_update,
+)
 
 
 NORMALIZED_HIERARCHY_KEY = dg.AssetKey(["normalized", "hierarchy"])
@@ -37,19 +42,25 @@ def normalized_hierarchy(context: dg.AssetExecutionContext) -> None:
 
 @dg.asset(
     key=NORMALIZED_POPULATION_KEY,
-    deps=[NORMALIZED_HIERARCHY_KEY, RAW_ZENSUS2022_POPULATION_KEY],
+    deps=[NORMALIZED_HIERARCHY_KEY, RAW_ZENSUS2022_POPULATION_KEY, RAW_DESTATIS_GV_KEY],
     group_name=STATIC_GROUP,
     description=(
-        "normalized.gemeinde_population (Zensus 2022 total population "
-        "per Gemeinde; NULL with an explicit status, never 0, when there is "
-        "no census record) and zensus_published_population (published "
-        "Bund/Land/Kreis/Gemeinde totals for source checks)."
+        "normalized.gemeinde_population: Zensus 2022 total population per "
+        "Gemeinde on the Zensus geography, and the Destatis population update "
+        "(31.12.2025) on the forecast geography (ADR 022); NULL with an "
+        "explicit status, never 0, when there is no record. Also "
+        "zensus_published_population (published Bund/Land/Kreis/Gemeinde "
+        "totals for source checks)."
     ),
 )
 def normalized_population(context: dg.AssetExecutionContext) -> None:
-    summary = refresh_population(CENSUS_GEOGRAPHY_VERSION)
+    census = refresh_population(CENSUS_GEOGRAPHY_VERSION)
+    update = refresh_population_update()
     context.add_output_metadata(
-        {"geography_version": CENSUS_GEOGRAPHY_VERSION, **asdict(summary)}
+        {
+            CENSUS_GEOGRAPHY_VERSION: asdict(census),
+            update.geography_version: asdict(update),
+        }
     )
 
 

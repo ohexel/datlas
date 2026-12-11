@@ -6,8 +6,12 @@ from pathlib import Path
 from psycopg import Connection
 
 from src.database.connection import database_connection
+from datetime import date
+
 from src.ingestion.contract import (
     CENSUS_GEOGRAPHY_VERSION,
+    FORECAST_GEOGRAPHY_VERSION,
+    FORECAST_POPULATION_TERRITORIAL_DATE,
     ZENSUS_CONTRACT,
     geography_version as geography,
 )
@@ -47,6 +51,17 @@ class PopulationSummary:
     published_row_count: int
 
 
+@dataclass(frozen=True)
+class PopulationUpdateSummary:
+    geography_version: str
+    territorial_date: str
+    population_date: str
+    gemeinde_count: int
+    destatis_value_count: int
+    missing_record_count: int
+    population_total: int
+
+
 def refresh_hierarchy(geography_version: str) -> HierarchySummary:
     """Build one geography version from its VG250 vintage in raw.vg250."""
     sha256 = geography(geography_version).vg250.archive_sha256
@@ -78,3 +93,32 @@ def refresh_population(
     if row is None:
         raise RuntimeError("refresh_population returned no summary")
     return PopulationSummary(*(int(value) for value in row))
+
+
+def refresh_population_update(
+    geography_version: str = FORECAST_GEOGRAPHY_VERSION,
+    territorial_date: date = FORECAST_POPULATION_TERRITORIAL_DATE,
+) -> PopulationUpdateSummary:
+    """Destatis population update on the forecast geography (ADR 022, D1 b)."""
+    if not geography(geography_version).covers(territorial_date):
+        raise ValueError(
+            f"Destatis list {territorial_date} is not inside the verified range of "
+            f"{geography_version}: its keys would be another territory"
+        )
+    with database_connection(application_name="datlas_population") as connection:
+        apply_normalized_schema(connection)
+        row = connection.execute(
+            "SELECT * FROM normalized.refresh_population_update(%s, %s)",
+            (geography_version, territorial_date),
+        ).fetchone()
+    if row is None or row[0] == 0:
+        raise RuntimeError("refresh_population_update returned no summary")
+    return PopulationUpdateSummary(
+        geography_version=geography_version,
+        territorial_date=territorial_date.isoformat(),
+        population_date=row[4].isoformat(),
+        gemeinde_count=int(row[0]),
+        destatis_value_count=int(row[1]),
+        missing_record_count=int(row[2]),
+        population_total=int(row[3] or 0),
+    )

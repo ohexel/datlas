@@ -40,6 +40,7 @@ CHECKS = {
     "key_coverage",
     "hierarchy_integrity",
     "source_totals",
+    "population_update_totals",
     "geography_matches_destatis",
     "bridge_coverage",
     "forecast_completeness",
