@@ -1,5 +1,7 @@
 # Project files
 data/
+artefacts/
+*.dump
 *.pgcustom
 static-inputs.tar.xz
 snapshots/*.tar.xz
