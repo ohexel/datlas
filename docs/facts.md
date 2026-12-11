@@ -14,7 +14,89 @@ section, with their dates.
 Sizes in MB are PostgreSQL's `pg_size_pretty` units (1 MB = 1,048,576 bytes);
 file sizes are given in bytes.
 
-## Sources
+## v3.1: geography per reference date (measured 11 Dec 2026)
+
+Measured on the installed database after the migration of 11 Dec 2026
+([ADR 022](adr/022-geography-per-reference-date.md)). The sections after this
+one describe v3.0 on `vg250-2022-12-31`. Their source, Zensus, grid and check
+values still hold for that version, which remains the Zensus geography; the
+forecast, employment and sector figures there are from before the migration.
+
+### Geography versions
+
+| Fact | `vg250-2022-12-31` | `vg250-2025-12-31` | `vg250-2026-01-01` |
+| --- | ---: | ---: | ---: |
+| Verified for reference dates | 15.05.2022 | 01.01.–31.12.2025 | 01.01.–30.09.2026 |
+| GeoPackage archive | 72,214,199 bytes | 70,627,276 bytes | 70,630,747 bytes |
+| Delivered features, Staat / Länder / Kreise / Gemeinden | 11 / 35 / 430 / 11,119 | 11 / 34 / 433 / 11,103 | 11 / 34 / 434 / 11,094 |
+| Länder / Kreise / Gemeinden (land parts) | 16 / 400 / 10,990 | 16 / 400 / 10,949 | 16 / 401 / 10,939 |
+| Unincorporated areas | 206 | 198 | 192 |
+| Used by | Zensus 2022, checks 1–3 | employment (30.06.2025), sectors 2025 | temperature, sectors from 31.03.2026 |
+
+### Destatis Gemeinde lists (`raw.destatis_gv`)
+
+| Territorial date | File size | Rows | Population as of |
+| --- | ---: | ---: | --- |
+| 31.12.2025 | 1,871,216 bytes | 16,000 | 31.12.2024 |
+| 31.03.2026 | 1,869,325 bytes | 15,984 | 31.12.2024 |
+| 30.06.2026 | 1,868,818 bytes | 15,984 | 31.12.2024 |
+| 30.09.2026 | 1,872,608 bytes | 15,984 | 31.12.2025 |
+
+`raw.destatis_gv` takes 41 MB (heap + indexes). Check
+`geography_matches_destatis` passes for every version. Against the wrong
+version it reports Hanau and the area change of 06435.
+
+### Population of the forecast geography (Destatis update, 31.12.2025)
+
+| Fact | Value |
+| --- | ---: |
+| Gemeinden with a value (status `destatis_update`) | 10,939 of 10,939 |
+| Germany | 83,467,117 |
+| of which in the 192 unincorporated areas | 1,114 |
+| Hanau (06415) | 98,582 |
+| Länder whose Gemeinden add up to the list (`population_update_totals`) | 16 of 16 |
+| Zensus 2022 on `vg250-2022-12-31`, for comparison | 82,711,282 |
+
+### Bridge and forecast on `vg250-2026-01-01`
+
+| Fact | Value |
+| --- | ---: |
+| Bridge rows / cells / Gemeinden | 184,220 / 82,375 / 10,939 |
+| Bridge coverage, minimum … maximum | 0.9999999999997917 … 1.0000000000001221 |
+| Bridge build | 1 min 14 s |
+| Gemeinde rows per run (10,939 × 25) / cell rows per run (82,375 × 25) | 273,475 / 2,059,375 |
+| Serving rows, current run: Kreis (401 × 25) | 10,025 |
+| Forecast run 2026-12-11 07:00 UTC, 25 partitions incl. DWD download (start of the first to start of the last partition) | 2 min 3 s |
+| Forecast run 2026-12-11 08:00 UTC end to end (25 partitions, publish, map export with both tile builds) | 275 s |
+| Size `normalized.icon_cell_value` / `normalized.gemeinde_forecast`, two runs (heap + indexes) | 592 MB / 214 MB |
+| Whole database: three geographies, two runs, employment, sectors, Destatis lists | 2,422 MB |
+
+### Employment and sectors on their dates
+
+| Fact | Value |
+| --- | ---: |
+| Employment, 30.06.2025 on `vg250-2025-12-31`: Gemeinden with ratio / suppressed / not reported | 9,491 / 1,261 / 197 |
+| of which not reported: unincorporated / Gemeinde without a BA row (Ammeldingen an der Our, 07232004) | 196 / 1 |
+| BA Gemeinde keys without geometry | 0 |
+| Sectors, 31.03.2026 on `vg250-2026-01-01`: Kreise with a share / suppressed | 398 / 3 |
+| Hanau (06415), 31.03.2026: employees at place of work | 47,649 |
+| Σ Kreise = Land, Hessen, all five quarters | exact |
+| Kreise compared for continuity (2025 → 2026) / territory changed | 401 / 2 |
+| Main-Kinzig-Kreis (06435), Destatis cadastral area 31.12.2025 → 31.03.2026 | 1,397.33 → 1,321.05 km² |
+| `normalized.indicator_value` rows, all themes | 196,875 |
+
+### Checks, map export and tests (11 Dec 2026)
+
+| Fact | Value |
+| --- | ---: |
+| Asset checks | 20: 19 pass; `forecast_geography_verified` warns (run valid to 12.12.2026, verified to 30.09.2026) |
+| Map export with both tile builds into an empty folder | 1 min 59.6 s |
+| `vg250-2025-12-31.pmtiles` / `vg250-2026-01-01.pmtiles` | 13,148,463 / 13,142,144 bytes |
+| `values.json` (run 2026-12-11 08:00 UTC) / `employment.json` / `sectors.json` | 5,268,918 / 3,159,014 / 197,255 bytes |
+| Headless Chromium, 1400 × 900 and 390 × 844, all three themes and theme switches | 0 console errors; Hanau its own Kreis under Industrie and Temperatur, inside Main-Kinzig under Beschäftigung |
+| Tests: default / integration / contract / acceptance / all | 116 / 12 / 61 / 10 / 138 |
+
+## Sources (v3.0)
 
 | Fact | Value |
 | --- | ---: |

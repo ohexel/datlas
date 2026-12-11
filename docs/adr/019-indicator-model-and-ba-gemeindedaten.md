@@ -1,6 +1,10 @@
 # ADR 019: A theme-independent indicator model, filled first with the BA Gemeindedaten
 
-Status: Accepted on the `germany-employment` branch (14 Nov 2026).
+Status: Accepted on the `germany-employment` branch (14 Nov 2026). The
+territorial exceptions in "Territorial differences stay visible, not mapped"
+are superseded by [ADR 022](022-geography-per-reference-date.md): the 2025
+vintage is loaded on `vg250-2025-12-31`, where all BA keys match and one
+Gemeinde has no BA row.
 
 ## Context
 

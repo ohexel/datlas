@@ -1,6 +1,10 @@
 # ADR 020: Sector data from two BA products, Kreis groups and Land divisions
 
-Status: Accepted on the `germany-sectors` branch (14 Nov 2026).
+Status: Accepted on the `germany-sectors` branch (14 Nov 2026). The Hanau
+discrepancy in "Reviewed source discrepancies become quality notes" is
+withdrawn by [ADR 022](022-geography-per-reference-date.md): each quarter is
+loaded on the geography of its date, Hanau included; the mechanism stays,
+empty.
 
 ## Context
 
@@ -110,6 +114,10 @@ are (the terms of use forbid altering them), but not silently:
 A later file that revises the quarter replaces the values (next section);
 the note then no longer applies to the newest quarter. (After the correction
 above, no revision is expected: the BA's figures are complete.)
+
+> **Resolved (11 Dec 2026, ADR 022).** The pin and its quality note are
+> removed. Each quarter is loaded on the Kreise of its date; with Hanau
+> loaded, Hessen adds up exactly in all five quarters.
 
 ### Quarters and revisions
 

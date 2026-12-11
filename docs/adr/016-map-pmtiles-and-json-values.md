@@ -1,6 +1,8 @@
 # ADR 016: Germany map: PMTiles outlines and a JSON values file
 
-Status: Accepted on the `germany-layer` branch (14 Nov 2026).
+Status: Accepted on the `germany-layer` branch (14 Nov 2026). The tile part is
+superseded by [ADR 022](022-geography-per-reference-date.md): one PMTiles
+archive per geography version a theme uses, named in each theme's JSON.
 
 ## Context
 

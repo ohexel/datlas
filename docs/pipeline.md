@@ -1,17 +1,19 @@
 # Pipeline: operation, checks and measurements
 
 Bund → Länder → Kreise → Gemeinden with three themes: the current 24-hour DWD
-ICON-D2-RUC forecast with Zensus 2022 total population (temperature),
+ICON-D2-RUC forecast with the Destatis population of 31 Dec 2025 (temperature),
 employment per Gemeinde from the Statistik der Bundesagentur für Arbeit
 ([below](#second-theme-employment)) and employees by sector per Kreis and Land
-([below](#third-theme-sectors)). Sources and licences:
+([below](#third-theme-sectors)). Each theme is drawn on the boundaries of its
+own reference date ([below](#geography-per-reference-date)). Sources and licences:
 [data-sources.md](data-sources.md). Measured numbers: [facts.md](facts.md).
 Installation and day-to-day operation: [runbook.md](runbook.md).
 
 ## Run it
 
 ```bash
-# once: ICON grid and cells, VG250, Zensus, hierarchy, population, bridge
+# once: ICON grid and cells, three VG250 versions, Destatis Gemeinde lists,
+# Zensus, hierarchy, population, bridge
 uv run --env-file .env python -m src.run_static
 
 # per forecast run, by hand (UTC label; DWD keeps runs for about 24 hours)
@@ -24,7 +26,8 @@ the DWD ICON grid file (201 MB) and builds everything from it; it needs
 `ZENSUS2022_TOKEN` only when the Zensus files are not yet present locally. It
 is safe to repeat: a geography version that already exists from the same VG250
 file is left unchanged (a different file needs a new `geography_version`);
-population and the bridge are rebuilt.
+population and the bridge are rebuilt. The bridge is built for the forecast
+geography only.
 
 `run_forecast` materializes the Dagster job `forecast` once per lead time (the
 four raw DWD GRIB fields, written only to files, plus the aggregation to cells
@@ -57,15 +60,19 @@ switched on in the Dagster UI):
 
 Kreis, Land and Bund values are served twice: weighted by Gemeinde area (equal
 to direct area weighting, because Gemeinden partition their Kreis in VG250)
-and weighted by Zensus 2022 total population. Gemeinden without a census
-record (population NULL) contribute no population weight; their population is
-never treated as zero. The serving views contain measurements only (ADR 007).
+and weighted by population: the Destatis update of 31 Dec 2025 on the forecast
+geography (status `destatis_update`, ADR 022). A Gemeinde without a value
+(population NULL) would contribute no population weight; its population is
+never treated as zero. Today every Gemeinde has one. The serving views contain
+measurements only (ADR 007).
 
 ## Retention
 
 - **Rows:** the newest complete run and the complete run before it are kept,
   plus a newer run while it is still loading (`normalized.prune_forecast`,
-  applied on publish).
+  applied on publish). A run keeps the geography version it started on; once
+  the forecast version has a complete run, runs of every other version are
+  deleted.
 - **GRIB files:** a file goes, with its download sidecar and any directory
   left empty, only when its run is older than the rolling window
   (`FORECAST_RETENTION_HOURS`, default and maximum 24) and no longer in
@@ -79,12 +86,12 @@ never treated as zero. The serving views contain measurements only (ADR 007).
 | # | Check | Rule | Severity |
 | --- | --- | --- | --- |
 | – | `icon_cell_geometry_quality` | the grid file has 272,089 vertices and 542,040 cells; every cell becomes a valid triangle in EPSG:3035; none rejected | error |
-| – | `vg250_source_contract`, `zensus2022_population_source_contract` | the raw files match their pinned SHA-256 and feature or row counts | error |
-| 1 | `key_coverage` | every Land/Kreis/Gemeinde key exists in VG250 and Zensus; unincorporated areas without census record listed, non-blocking | error |
+| – | `vg250_source_contract`, `zensus2022_population_source_contract` | the raw files (VG250: every version) match their pinned SHA-256 and feature or row counts | error |
+| 1 | `key_coverage` | on `vg250-2022-12-31`: every Land/Kreis/Gemeinde key exists in VG250 and Zensus; unincorporated areas without census record listed, non-blocking | error |
 | 2 | `hierarchy_integrity` | what foreign keys cannot guarantee: no Kreis without Gemeinden, no Land without Kreise, a Gemeinde's Land equals its Kreis's Land, VG250 key parts agree, Σ Gemeinde area = Kreis area within 1e-9 (relative) | error |
 | 3 | `source_totals` | Σ normalized Gemeinde population = published Kreis and Land totals, exactly; published Germany total − Σ Länder = the documented 8,258, exactly | error |
-| 4 | `bridge_coverage` | Σ intersection / Gemeinde area within [0.999, 1] for every Gemeinde | error |
-| 5 | `forecast_completeness` | the served run (complete by definition: every Gemeinde × 25 lead times) is the newest loaded run; a newer run that never completed fails it, e.g. after a failed download or a partition refused because a model field has missing values (NaN) | warning |
+| 4 | `bridge_coverage` | forecast geography: Σ intersection / Gemeinde area within [0.999, 1] for every Gemeinde | error |
+| 5 | `forecast_completeness` | the served run (complete by definition: every Gemeinde × 25 lead times) is the newest loaded run of any geography version; a newer run that never completed fails it, e.g. after a failed download or a partition refused because a model field has missing values (NaN) | warning |
 | 6 | `forecast_plausibility` | current run, Gemeinden and cells: no NULLs; temperature −50…+50 °C; apparent temperature −70…+60 °C | error |
 
 Check 7, a comparison of Berlin with its 542 planning areas, was removed with
@@ -103,8 +110,36 @@ level. The report does not give their number, so the 8,258 is consistent with
 that definition but not confirmed against a published figure. Because the
 extracts are pinned by SHA-256, the check expects exactly this difference:
 any other value means the source changed and fails the check. Population
-weights in the roll-ups use Gemeinde values, so the Bund population in
-`current_bund_forecast_25h` is 82,711,282, not the published total.
+weights in the roll-ups no longer use Zensus (ADR 022): the Bund population in
+`current_bund_forecast_25h` is the Destatis update, 83,467,117 on 31 Dec 2025.
+
+## Geography per reference date
+
+Every value is stored and drawn on the boundaries that held on its own
+reference date ([ADR 022](adr/022-geography-per-reference-date.md)).
+`GEOGRAPHY_VERSIONS` in `src/ingestion/contract.py` lists each VG250 version
+with the reference dates it was verified for; `geography_for(date)` picks the
+version and refuses a date outside every range (`GeographyNotVerified`).
+
+| Version | Verified for | Used by |
+| --- | --- | --- |
+| `vg250-2022-12-31` | 15.05.2022 | Zensus 2022 and checks 1–3 (not on the map) |
+| `vg250-2025-12-31` | 01.01.–31.12.2025 | employment (30.06.2025), sector quarters of 2025 |
+| `vg250-2026-01-01` | 01.01.–30.09.2026 | temperature (`FORECAST_GEOGRAPHY_VERSION`), sector quarters from 31.03.2026 |
+
+The Destatis Gemeinde lists of each quarter-end (`raw.destatis_gv`, asset
+`raw/destatis_gv` in the job `static`) back these ranges. The 30.09.2026 list
+also gives the population of the forecast geography
+(`normalized.refresh_population_update`).
+
+| # | Check | Rule | Severity |
+| --- | --- | --- | --- |
+| 16 | `geography_matches_destatis` | for every version, the Destatis lists inside its range have exactly its Gemeinde and Kreis keys, and no Kreis's cadastral area changes by 0.5 km² or more between them; the end of the range is a loaded list | error |
+| 17 | `population_update_totals` | forecast geography: every Gemeinde has a Destatis population; per Land, Σ Gemeinden = Σ of all Gemeinde rows of the list (the list has no Land totals) | error |
+| 18 | `forecast_geography_verified` | the served run is on `FORECAST_GEOGRAPHY_VERSION`, and its last valid date is inside that version's verified range; past the range a newer territorial change is possible but not shown by any loaded list | warning |
+
+How to add a version or extend a range when a new Destatis quarter or VG250
+edition appears: [runbook.md](runbook.md#a-new-destatis-quarter-or-vg250-edition).
 
 ## Map
 
@@ -123,14 +158,17 @@ uv run --env-file .env python -m src.export_germany_dashboard --serve
 
 | File in `web/germany-dashboard/data/` | Content | Rebuilt |
 | --- | --- | --- |
-| `vg250-2022-12-31.pmtiles` | Land, Kreis and Gemeinde outlines, zoom 4-10, property `key` = regional key only | once per geography version, or with `--rebuild-tiles` (needs `tippecanoe`) |
-| `sectors.json` | schema 1, newest quarter: per Kreis, Land and Germany the sector values of `analytical.current_sectors` (null where not published, with `status`; `basis` for Land groups; `quality_note`). Not written when the sector data is not loaded | every export |
-| `employment.json` | schema 1, newest BA reference date: per region `jobs_ratio` with `jobs_ratio_status`, and employees at place of work and of residence, commuters in and out, establishments (null where not published, with `status`); names come from `values.json` (same keys). Not written when the BA data is not loaded; the page then offers the temperature theme only | every export |
-| `values.json` | schema 2, current complete run: per region the 24-hour maximum and minimum of shade apparent temperature and air temperature with its lead hour (an index into `valid_times_berlin`; read from the `current_*_summary` views), residents, names. Keys are descriptive, e.g. `max_apparent_temperature_shade_population_weighted_c`, `min_temperature_c` | every export |
+| `<geography_version>.pmtiles`, today `vg250-2025-12-31.pmtiles` and `vg250-2026-01-01.pmtiles` | Land, Kreis and Gemeinde outlines of one geography version, zoom 4-10, property `key` = regional key only; one file per version a theme uses | once per geography version, or with `--rebuild-tiles` (needs `tippecanoe`) |
+| `sectors.json` | schema 2, newest quarter: `geography_version` and `tiles` of the quarter; per Kreis, Land and Germany the sector values of `analytical.current_sectors` (null where not published, with `status`; `basis` for Land groups; `quality_note`) and the region's name, type and parent key. Not written when the sector data is not loaded | every export |
+| `employment.json` | schema 2, newest BA reference date: `geography_version` and `tiles` of that date; per region `jobs_ratio` with `jobs_ratio_status`, employees at place of work and of residence, commuters in and out, establishments (null where not published, with `status`), name, type and parent keys. Not written when the BA data is not loaded; the page then offers the temperature theme only | every export |
+| `values.json` | schema 3, current complete run: `geography_version`, `tiles`, `population_reference_date`; per region the 24-hour maximum and minimum of shade apparent temperature and air temperature with its lead hour (an index into `valid_times_berlin`; read from the `current_*_summary` views), residents, names. Keys are descriptive, e.g. `max_apparent_temperature_shade_population_weighted_c`, `min_temperature_c` | every export |
 
 Generated files are git-ignored. The page joins values to outlines with
 MapLibre feature-state (`promoteId: "key"`), so tiles are never rebuilt per
-run. It fetches the JSON files with `cache: "no-cache"`, so a browser asks the
+run. It adds one map source per tiles file named in a loaded JSON; switching
+theme shows the layers of that theme's source, so each theme is drawn on the
+boundaries of its own date (today Hanau is its own Kreis under Industrie and
+Temperatur, part of the Main-Kinzig-Kreis under Beschäftigung). It fetches the JSON files with `cache: "no-cache"`, so a browser asks the
 server on every page load and gets new data as soon as it is on the host; a
 page that stays open shows new data after a reload.
 
@@ -144,7 +182,8 @@ operable). A switch chooses Höchstwerte or Tiefstwerte. Kreis and Land values
 switch between area- and population-weighted roll-ups. Hover or click shows
 name, parents, the extreme with its time (Europe/Berlin), the extreme air
 temperature and residents; a click pins the region (the way to read a value
-on a touch screen). The forecast run time is in the header. The local preview
+on a touch screen). Residents are labelled with their date ("Einwohner am
+31.12.2025"). The forecast run time is in the header. The local preview
 is `src/preview_server.py` (Range requests, which PMTiles needs).
 
 **Colour scale.** Fixed and continuous, cool to warm: violet at -20 °C, dark
@@ -171,7 +210,9 @@ encoding), and both answer a revalidation of an unchanged JSON file with
 `304 Not Modified` (tested 2026-11-25). The page loads tiles from its own
 origin; the host sends no CORS headers, so the tiles cannot be loaded from a
 page on another domain. For a new run only `data/values.json` changes; for a
-new BA vintage or quarter, `data/employment.json` or `data/sectors.json`.
+new BA vintage or quarter, `data/employment.json` or `data/sectors.json`, and
+a new tiles file when its date falls under a geography version not yet used.
+A tiles file no JSON names any more can be removed from the host.
 
 ## Aggregation
 
@@ -195,7 +236,7 @@ is in [facts.md](facts.md#sql-vs-python-aggregation) and
 - `icon_cell_gemeinde_bridge_cell_idx` lists the cells of a geography version
   and supports the bridge's foreign key to the cells.
 - Per-cell values are stored for the two retained runs so that check 6 can run
-  on them (180 MB per run). If storage becomes an issue, the trade-off has to
+  on them (about 180 MB per run when freshly written). If storage becomes an issue, the trade-off has to
   be revisited and that check redesigned first (ADR 018).
 
 ## Second theme: employment
@@ -230,7 +271,7 @@ reviewed and added to `src/ingestion/contract.py`.
 | --- | --- | --- | --- |
 | 8 | `ba_source_contract` | both sheets: 16 Länder, one Germany and one unassigned row, values only digits or `*`, `*` only in Gemeinde rows; a pinned vintage also its checksum and row counts | error |
 | 9 | `ba_column_identities` | every row: residence = men + women; Germans + foreigners ≤ residence; commuters in ≤ workplace − same place; commuters out ≤ residence − same place | error |
-| 10 | `ba_key_coverage` | BA Gemeinde keys against the hierarchy: only the unincorporated areas and the territorial changes listed in the contract for this vintage; every Kreis and Land matched | error |
+| 10 | `ba_key_coverage` | BA Gemeinde keys against the geography of the reference date: only the unincorporated areas and the exceptions listed in the contract for this vintage; every Kreis and Land matched; no rows of the date under another version | error |
 | 11 | `ba_source_totals` | additive indicators: Σ Gemeinden = Kreis exactly where nothing is suppressed, ≤ Kreis where something is; Σ Kreise = Land; Σ Länder + unassigned row = Germany | error |
 
 **Example query.** The ten Kreise with the most jobs per employed resident:
@@ -275,7 +316,8 @@ uv run --env-file .env python -m src.run_sectors --file-date 2026-06-30
 ```
 
 `run_sectors` runs the Dagster job `sectors`: the 17 WZ booklets for the
-quarter and for a year earlier, then one Regionalreport per Kreis, one
+quarter and for a year earlier, then one Regionalreport per Kreis of the
+quarter's geography (`geography_for(file date)`, so 401 Kreise from 2026), one
 request at a time with a 3 s pause (434 files, about 22 minutes for a new
 quarter; at most 600 requests per run; files on disk are not downloaded again
 and all are kept). Every file is checked against the structural contract
@@ -297,17 +339,18 @@ downloads and not requested again.
 | Step | Object | Notes |
 | --- | --- | --- |
 | Raw | `raw.ba_regionalreport`, `raw.ba_wz_heft` | as delivered; Regionalreport tables 2.1 and 2.3, one row per table row and quarter; WZ sheet "SVB - Tabelle I", columns 1–11 as text array |
-| Values | `normalized.indicator_value` | Kreise: 23 indicators of table 2.3 for every quarter (newest file wins); Länder and Germany: WZ total, 88 divisions, 24.1, "keine Angabe"; every value with a status |
+| Values | `normalized.indicator_value` | Kreise: 23 indicators of table 2.3 for every quarter (newest file wins), each quarter on the geography of its date; Länder and Germany: WZ total, 88 divisions, 24.1, "keine Angabe"; every value with a status; the BA sign `x` ("Nachweis ist nicht sinnvoll", e.g. Hanau before 2026) is stored as `not_reported` |
 | Derived | `normalized.indicator_sum_component` | which WZ divisions make up each group at Land level (`wz_sum_*`, own calculations) |
-| Quality notes | `normalized.indicator_quality_note` | reviewed gaps between a Land and its Kreise, with their cause, from the contract; shown on the map |
-| Serving | `analytical.current_sectors` | newest quarter per Kreis, Land and Germany: total, manufacturing, the three groups (with `<group>_basis` at Land level: `sum_of_divisions` or `sum_of_kreise`), the share of metal, electrical and steel, the same group a year earlier, the four divisions (Land and Germany; `not_published_at_level` for Kreise), `quality_note` |
+| Quality notes | `normalized.indicator_quality_note` | reviewed gaps between a Land and its Kreise, with their cause, from the contract; shown on the map; empty today |
+| Continuity | `normalized.kreis_continuity` | per Kreis, whether its territory is the same in two geography versions: decided on the Destatis cadastral areas of the last list of the older and the first of the newer version (change < 0.5 km² and < 0.1 %); the VG250 polygon difference is kept as information |
+| Serving | `analytical.current_sectors` | newest quarter per Kreis, Land and Germany: total, manufacturing, the three groups (with `<group>_basis` at Land level: `sum_of_divisions` or `sum_of_kreise`), the share of metal, electrical and steel, the same group a year earlier (status `territory_changed`, with a note, where the Kreis's territory changed since; today Hanau and Main-Kinzig), the four divisions (Land and Germany; `not_published_at_level` for Kreise), `quality_note` |
 
 | # | Check | Rule | Severity |
 | --- | --- | --- | --- |
 | 12 | `ba_sector_source_contract` | one complete Regionalreport per Kreis (all rows of table 2.3, five quarters); Land totals equal across the Kreis files of a Land; one WZ booklet per Land and Germany with the total and the four divisions | error |
 | 13 | `ba_sector_identities` | per Kreis and quarter: total = sections + unassigned; C = its three groups; N = without temporary agency work + temporary agency work; B–F and G–U = their sections; exact, or bounded where a part is suppressed | error |
-| 14 | `ba_sector_source_totals` | Σ Kreise = Land; Land totals and groups of the Regionalreport = WZ booklet; WZ divisions + "keine Angabe" = total; Germany = Σ Länder + employees not assignable to a Land (≤ 0.01 %, equal to the Gemeindedaten's unassigned row where both have the date); Kreis totals = Gemeindedaten employees at place of work; reviewed discrepancies accepted only at their documented size | error |
-| 15 | `ba_sector_key_coverage` | all 400 Kreise, 16 Länder and Germany have a total for the newest quarter | error |
+| 14 | `ba_sector_source_totals` | Σ Kreise = Land; Land totals and groups of the Regionalreport = WZ booklet; WZ divisions + "keine Angabe" = total; Germany = Σ Länder + employees not assignable to a Land (≤ 0.01 %, equal to the Gemeindedaten's unassigned row where both have the date); Kreis totals = Gemeindedaten employees at place of work; reviewed discrepancies accepted only at their documented size (none listed today) | error |
+| 15 | `ba_sector_key_coverage` | all Kreise of the quarter's geography (401 since 2026), 16 Länder and Germany have a total for the newest quarter; Kreise withheld for a territorial change are listed | error |
 
 **Example query.** Kreise with the highest share of metal, electrical and
 steel:
@@ -327,7 +370,8 @@ the share of metal, electrical and steel on a fixed scale from 0 to 40 %
 geheimgehalten"; a Land sum with a hidden part reads "nicht berechenbar:
 Teilwerte von der BA geheimgehalten". Kreis details list the groups and say
 that the four industries are published only for Länder; Land details add
-them. A reviewed quality note appears with its Kreis.
+them. A reviewed quality note appears with its Kreis, and so does the note
+that the previous-year comparison is withheld after a territorial change.
 
 ## Decisions
 
@@ -339,4 +383,5 @@ checks · [ADR 018](adr/018-sql-aggregation-and-cell-storage.md) SQL aggregation
 and cell storage · [ADR 019](adr/019-indicator-model-and-ba-gemeindedaten.md)
 indicator model and BA Gemeindedaten ·
 [ADR 020](adr/020-sector-data-kreis-groups-and-land-divisions.md) sector data ·
-[ADR 021](adr/021-separation-from-the-capstone.md) separation from the capstone.
+[ADR 021](adr/021-separation-from-the-capstone.md) separation from the capstone ·
+[ADR 022](adr/022-geography-per-reference-date.md) geography per reference date.
