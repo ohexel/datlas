@@ -1,11 +1,12 @@
 /* Deutschland-Atlas: PMTiles outlines (key only) joined client-side with
    data/values.json (temperature), data/employment.json (employment) and
    data/sectors.json (industry) via feature-state. No basemap. One theme is
-   shown at a time. */
+   shown at a time, on the boundaries of its own reference date: each JSON
+   names its tiles file (one map source per geography version, ADR 022) and
+   carries the names of its regions. */
 (function () {
   "use strict";
 
-  const SOURCE = "de";
   const LEVELS = ["lan", "krs", "gem"];
   const LEVEL_LABEL = { lan: "Land", krs: "Kreis", gem: "Gemeinde" };
   const WEIGHT_LABEL = { area: "flächengewichtet", population: "bevölkerungsgewichtet" };
@@ -24,7 +25,7 @@
     temperature: {
       hash: "#temperatur",
       title: "Deutschland: Höchst- und Tiefsttemperaturen über die nächsten 24 Stunden",
-      eyebrow: "DWD ICON-D2-RUC · Zensus 2022 · VG250",
+      eyebrow: "DWD ICON-D2-RUC · Bevölkerungsfortschreibung (Destatis) · VG250",
       mapLabel: "Karte von Deutschland, eingefärbt nach der gefühlten Temperatur im Schatten",
       // Fixed cool-to-warm scale from -20 to +30 °C (ColorBrewer RdYlBu,
       // reversed, neutral pale yellow moved to 16 °C, extended to violet at the
@@ -82,6 +83,7 @@
     sectors: null,
     hovered: null,
     pinned: null,
+    sources: [],
   };
   const APPARENT = "apparent_temperature_shade";
   const AIR = "temperature";
@@ -109,7 +111,19 @@
   const degrees = (v) => (v === null || v === undefined ? "–" : `${oneDecimal.format(v)} °C`);
   const percentFmt = new Intl.NumberFormat("de-DE", { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const signedFmt = new Intl.NumberFormat("de-DE", { signDisplay: "exceptZero" });
-  const referenceDate = () => dateFmt.format(new Date(`${state.employment.reference_date}T00:00:00Z`));
+  const isoDate = (iso) => dateFmt.format(new Date(`${iso}T00:00:00Z`));
+  const shortDate = (iso) => iso.split("-").reverse().join(".");
+  const referenceDate = () => isoDate(state.employment.reference_date);
+
+  // ---------------------------------------------------------------- themes, sources, names
+  // The data file of a theme; its geography version is the id of its map source.
+  const THEME_DATA = { temperature: "values", employment: "employment", sectors: "sectors" };
+  const themeData = (theme = state.theme) => state[THEME_DATA[theme]];
+  const sourceOf = (theme = state.theme) => themeData(theme).geography_version;
+  const layerId = (source, name) => `${source}:${name}`;
+  // Regions of the shown theme at a level (sectors has no Gemeinden).
+  const regionsOf = (level, theme = state.theme) => themeData(theme)[level] || {};
+  const regionRecord = (level, key) => (key ? regionsOf(level)[key] || null : null);
 
   // ---------------------------------------------------------------- temperature values
   // Keys of values.json: <max|min>_<measure>_c for a Gemeinde, and
@@ -142,9 +156,7 @@
   const NOT_REPORTED_REASON = {
     no_source_record_unincorporated:
       "Gemeindefreies Gebiet: Die BA weist hier keine Beschäftigten aus.",
-    no_source_record:
-      "Diese Gemeinde wurde nach 2022 aufgelöst oder mit einer anderen zusammengelegt. " +
-      "Die BA weist sie zum Stichtag nicht mehr aus; die Karte zeigt die Gemeindegrenzen von 2022.",
+    no_source_record: "Die BA weist diese Gemeinde zum Stichtag nicht aus.",
   };
   const ratioText = (record) =>
     record.jobs_ratio_status === "value"
@@ -237,16 +249,17 @@
   }
 
   function applyValues(map, levels) {
+    const source = sourceOf();
     for (const level of levels) {
-      for (const key of Object.keys(state.values[level])) {
-        map.setFeatureState({ source: SOURCE, sourceLayer: level, id: key }, featureState(level, key));
+      for (const key of Object.keys(regionsOf(level))) {
+        map.setFeatureState({ source, sourceLayer: level, id: key }, featureState(level, key));
       }
     }
   }
 
   // ---------------------------------------------------------------- panel
   function parentNames(level, record) {
-    const v = state.values;
+    const v = { krs: regionsOf("krs"), lan: regionsOf("lan") };
     if (level === "gem") {
       const kreis = v.krs[record.kreis_key];
       const land = v.lan[record.land_key];
@@ -259,8 +272,15 @@
     return "Land";
   }
 
+  // Population of the forecast geography: Destatis population update
+  // (Fortschreibung on the basis of Zensus 2022), population_reference_date.
+  const residentsLabel = () => `Einwohner am ${shortDate(state.values.population_reference_date)}`;
   function residents(record) {
-    if (record.population_total === null || record.population_total === undefined) return "kein Zensus-Datensatz";
+    if (record.population_total === null || record.population_total === undefined) {
+      return record.population_status === "no_destatis_record"
+        ? "nicht im Gemeindeverzeichnis"
+        : "keine Einwohnerzahl";
+    }
     // Defensive: not present in the current extract (see normalized_schema.sql).
     if (record.population_status === "census_zero_or_set_to_zero") return "0 (genau null oder auf null gesetzt)";
     return numberFmt.format(record.population_total);
@@ -272,7 +292,7 @@
       return [
         [`${e}, gefühlte Temperatur`, valueAndTime(level, record, APPARENT)],
         [`${e}, Lufttemperatur`, valueAndTime(level, record, AIR)],
-        ["Einwohner", residents(record)],
+        [residentsLabel(), residents(record)],
       ];
     }
     const chosen = state.weighting;
@@ -281,7 +301,7 @@
       [`${e}, gefühlt (${WEIGHT_LABEL[chosen]})`, valueAndTime(level, record, APPARENT, chosen)],
       [`${e}, Lufttemperatur (${WEIGHT_LABEL[chosen]})`, valueAndTime(level, record, AIR, chosen)],
       [`${e}, gefühlt (${WEIGHT_LABEL[other]})`, valueAndTime(level, record, APPARENT, other)],
-      ["Einwohner", residents(record)],
+      [residentsLabel(), residents(record)],
       ["Gemeinden", numberFmt.format(record.gemeinde_count)],
     ];
   }
@@ -344,7 +364,7 @@
   function renderDetails(level, key) {
     const panel = $("details");
     panel.replaceChildren();
-    const record = key ? state.values[level][key] : null;
+    const record = regionRecord(level, key);
     if (!record) {
       const p = document.createElement("p");
       p.className = "hint";
@@ -378,7 +398,7 @@
 
   function renderTooltip(level, key, point) {
     const tip = $("tooltip");
-    const record = state.values[level][key];
+    const record = regionRecord(level, key);
     if (!record) { tip.hidden = true; return; }
     tip.replaceChildren();
     const name = document.createElement("strong");
@@ -533,7 +553,7 @@
     if (state.theme === "employment") {
       const e = state.employment;
       el.append(`Stichtag ${referenceDate()} · ${e.source.publisher}`);
-      small.textContent = " · Gemeindegrenzen: Gebietsstand 31.12.2022";
+      small.textContent = " · Grenzen: Gebietsstand am Stichtag";
       el.append(small);
       const b = e.bund;
       $("bund").textContent =
@@ -556,7 +576,8 @@
     $("bund").textContent =
       `Deutschland insgesamt, ${EXTREME[state.extreme].value} gefühlt: ${part("area")}, ` +
       `${part("population")}; ` +
-      `${numberFmt.format(b.population_total)} Einwohner mit Zensus-Datensatz.`;
+      `${numberFmt.format(b.population_total)} Einwohner am ${shortDate(v.population_reference_date)} ` +
+      "(Bevölkerungsfortschreibung auf Grundlage des Zensus 2022).";
   }
 
   function renderThemeControls() {
@@ -580,14 +601,27 @@
     if (target) map.setFeatureState(target, { [which]: true });
   }
 
+  // Only the layers of the shown theme's source are visible; of those, the
+  // fill and highlight of the chosen level, the Gemeinde lines at that level.
+  function showLayers(map) {
+    for (const source of state.sources) {
+      const active = source === sourceOf();
+      for (const l of LEVELS) {
+        const visible = active && l === state.level ? "visible" : "none";
+        map.setLayoutProperty(layerId(source, `${l}-fill`), "visibility", visible);
+        map.setLayoutProperty(layerId(source, `${l}-highlight`), "visibility", visible);
+      }
+      const gem = active && state.level === "gem" ? "visible" : "none";
+      map.setLayoutProperty(layerId(source, "gem-line"), "visibility", gem);
+      for (const line of ["krs-line", "lan-line"]) {
+        map.setLayoutProperty(layerId(source, line), "visibility", active ? "visible" : "none");
+      }
+    }
+  }
+
   function setLevel(map, level) {
     state.level = level;
-    for (const l of LEVELS) {
-      const visible = l === level ? "visible" : "none";
-      map.setLayoutProperty(`${l}-fill`, "visibility", visible);
-      map.setLayoutProperty(`${l}-highlight`, "visibility", visible);
-    }
-    map.setLayoutProperty("gem-line", "visibility", level === "gem" ? "visible" : "none");
+    showLayers(map);
     $("weighting-field").disabled = level === "gem";
     setHighlight(map, "hovered", null);
     setHighlight(map, "pinned", null);
@@ -596,12 +630,24 @@
   }
 
   function setTheme(map, theme) {
+    const previousSource = sourceOf();
     state.theme = theme;
+    if (sourceOf() !== previousSource) {
+      // Another geography: highlights belong to the old source. A pinned
+      // region stays pinned if the new boundaries have the same key.
+      const pinned = state.pinned && state.pinned.id;
+      setHighlight(map, "hovered", null);
+      setHighlight(map, "pinned", null);
+      showLayers(map);
+      if (pinned && regionRecord(state.level, pinned)) setHighlight(map, "pinned", target(pinned));
+    }
     if (theme === "sectors" && state.level === "gem") {
       document.querySelector('input[name="level"][value="krs"]').checked = true;
       setLevel(map, "krs");
     }
-    for (const level of LEVELS) map.setPaintProperty(`${level}-fill`, "fill-color", colourExpression());
+    for (const level of LEVELS) {
+      map.setPaintProperty(layerId(sourceOf(), `${level}-fill`), "fill-color", colourExpression());
+    }
     applyValues(map, LEVELS);
     renderHeader();
     renderLegend();
@@ -615,24 +661,55 @@
     }
   }
 
-  function buildMap(tilesUrl) {
+  // Map sources: one per geography version of a loaded theme, id = version,
+  // url = the tiles file the theme's JSON names.
+  function tileSources() {
+    const sources = {};
+    for (const theme of Object.keys(THEMES)) {
+      const data = themeData(theme);
+      if (data) sources[data.geography_version] = new URL(`data/${data.tiles}`, window.location.href).href;
+    }
+    return sources;
+  }
+
+  function buildMap(sources) {
     const protocol = new pmtiles.Protocol();
     maplibregl.addProtocol("pmtiles", protocol.tile);
+    state.sources = Object.keys(sources);
+    const shown = (source, visible) => (source === sourceOf() && visible ? "visible" : "none");
 
-    const fill = (level) => ({
-      id: `${level}-fill`, type: "fill", source: SOURCE, "source-layer": level,
-      layout: { visibility: level === state.level ? "visible" : "none" },
+    const fill = (source, level) => ({
+      id: layerId(source, `${level}-fill`), type: "fill", source, "source-layer": level,
+      layout: { visibility: shown(source, level === state.level) },
       paint: { "fill-color": colourExpression(), "fill-opacity": 0.92 },
     });
-    const highlight = (level) => ({
-      id: `${level}-highlight`, type: "line", source: SOURCE, "source-layer": level,
-      layout: { visibility: level === state.level ? "visible" : "none" },
+    const highlight = (source, level) => ({
+      id: layerId(source, `${level}-highlight`), type: "line", source, "source-layer": level,
+      layout: { visibility: shown(source, level === state.level) },
       paint: {
         "line-color": "#111",
         "line-width": ["case", ["boolean", ["feature-state", "pinned"], false], 3,
                        ["boolean", ["feature-state", "hovered"], false], 2, 0],
       },
     });
+    const layersOf = (source) => [
+      fill(source, "lan"), fill(source, "krs"), fill(source, "gem"),
+      { id: layerId(source, "gem-line"), type: "line", source, "source-layer": "gem",
+        layout: { visibility: shown(source, state.level === "gem") },
+        minzoom: 7,
+        paint: { "line-color": "#ffffff", "line-width": 0.3, "line-opacity": 0.7 } },
+      { id: layerId(source, "krs-line"), type: "line", source, "source-layer": "krs",
+        layout: { visibility: shown(source, true) },
+        paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.3, 9, 1.2] } },
+      { id: layerId(source, "lan-line"), type: "line", source, "source-layer": "lan",
+        layout: { visibility: shown(source, true) },
+        paint: { "line-color": "#30363d", "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.7, 9, 2] } },
+      highlight(source, "lan"), highlight(source, "krs"), highlight(source, "gem"),
+    ];
+    const attribution =
+      '<a href="https://www.bkg.bund.de">© BKG 2026 (Daten verändert)</a> · ' +
+      "Statistisches Bundesamt (Destatis) · DWD ICON-D2-RUC · " +
+      '<a href="https://statistik.arbeitsagentur.de/">Statistik der Bundesagentur für Arbeit</a>';
 
     const map = new maplibregl.Map({
       container: "map",
@@ -645,29 +722,18 @@
       attributionControl: false,
       style: {
         version: 8,
-        sources: {
-          [SOURCE]: {
+        sources: Object.fromEntries(
+          Object.entries(sources).map(([source, url], index) => [source, {
             type: "vector",
-            url: `pmtiles://${tilesUrl}`,
+            url: `pmtiles://${url}`,
             promoteId: "key",
-            attribution:
-              '<a href="https://www.bkg.bund.de">© GeoBasis-DE / BKG 2022 (Daten verändert)</a> · ' +
-              "Zensus 2022 · DWD ICON-D2-RUC · " +
-              '<a href="https://statistik.arbeitsagentur.de/">Statistik der Bundesagentur für Arbeit</a>',
-          },
-        },
+            // Shown once: MapLibre lists the attribution of every source.
+            ...(index === 0 ? { attribution } : {}),
+          }]),
+        ),
         layers: [
           { id: "background", type: "background", paint: { "background-color": "#eef1f4" } },
-          fill("lan"), fill("krs"), fill("gem"),
-          { id: "gem-line", type: "line", source: SOURCE, "source-layer": "gem",
-            layout: { visibility: state.level === "gem" ? "visible" : "none" },
-            minzoom: 7,
-            paint: { "line-color": "#ffffff", "line-width": 0.3, "line-opacity": 0.7 } },
-          { id: "krs-line", type: "line", source: SOURCE, "source-layer": "krs",
-            paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.3, 9, 1.2] } },
-          { id: "lan-line", type: "line", source: SOURCE, "source-layer": "lan",
-            paint: { "line-color": "#30363d", "line-width": ["interpolate", ["linear"], ["zoom"], 4, 0.7, 9, 2] } },
-          highlight("lan"), highlight("krs"), highlight("gem"),
+          ...Object.keys(sources).flatMap(layersOf),
         ],
       },
     });
@@ -677,12 +743,12 @@
   }
 
   function featureAt(map, point) {
-    const features = map.queryRenderedFeatures(point, { layers: [`${state.level}-fill`] });
+    const features = map.queryRenderedFeatures(point, { layers: [layerId(sourceOf(), `${state.level}-fill`)] });
     return features.length ? String(features[0].id) : null;
   }
 
   function target(key) {
-    return key ? { source: SOURCE, sourceLayer: state.level, id: key } : null;
+    return key ? { source: sourceOf(), sourceLayer: state.level, id: key } : null;
   }
 
   function wire(map) {
@@ -745,7 +811,7 @@
   async function start() {
     try {
       state.values = await loadJson("data/values.json");
-      if (state.values.schema !== 2) throw new Error("values.json: unexpected schema");
+      if (state.values.schema !== 3) throw new Error("values.json: unexpected schema");
     } catch (error) {
       const el = $("run-time");
       el.className = "run error";
@@ -756,7 +822,7 @@
     // offers the temperature theme only.
     try {
       const employment = await loadJson("data/employment.json");
-      if (employment.schema !== 1) throw new Error("employment.json: unexpected schema");
+      if (employment.schema !== 2) throw new Error("employment.json: unexpected schema");
       state.employment = employment;
     } catch (error) {
       document.querySelector('input[name="theme"][value="employment"]').disabled = true;
@@ -764,7 +830,7 @@
     }
     try {
       const sectors = await loadJson("data/sectors.json");
-      if (sectors.schema !== 1) throw new Error("sectors.json: unexpected schema");
+      if (sectors.schema !== 2) throw new Error("sectors.json: unexpected schema");
       state.sectors = sectors;
     } catch (error) {
       document.querySelector('input[name="theme"][value="sectors"]').disabled = true;
@@ -794,14 +860,14 @@
     renderHeader();
     renderLegend();
     renderThemeControls();
-    const tilesUrl = new URL(`data/${state.values.tiles}`, window.location.href).href;
-    const map = buildMap(tilesUrl);
+    const map = buildMap(tileSources());
     map.on("load", () => {
       applyValues(map, LEVELS);
       wire(map);
     });
     // Feature-state set before tiles arrive is kept; re-apply once the source
-    // is fully loaded in case the first call raced the source.
+    // is fully loaded in case the first call raced the source. A source first
+    // shown later gets its state in setTheme.
     map.once("idle", () => applyValues(map, LEVELS));
   }
 

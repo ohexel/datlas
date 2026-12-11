@@ -17,7 +17,7 @@ GERMANY_DASHBOARD_KEY = dg.AssetKey(["web", "germany_dashboard"])
     description=(
         "Writes web/germany-dashboard/data: values.json (the current forecast "
         "run), employment.json and sectors.json (when loaded), and the boundary "
-        "tiles once per geography version. Copying the folder to the web host "
+        "tiles once per geography version a theme is drawn on. Copying the folder to the web host "
         "is not part of the pipeline."
     ),
 )
@@ -28,8 +28,8 @@ def web_germany_dashboard(context: dg.AssetExecutionContext) -> None:
             "run_time_utc": result["run_time_utc"],
             "output_directory": result["output_directory"],
             "values_bytes": result["values_bytes"],
-            "tiles": result["tiles"],
-            "tiles_built": result["tiles_built"],
+            "tiles": dg.MetadataValue.json(result["tiles"]),
+            "geography_versions": dg.MetadataValue.json(result["geography_versions"]),
             "employment": str(result["employment"]),
             "sectors": str(result["sectors"]),
         }
