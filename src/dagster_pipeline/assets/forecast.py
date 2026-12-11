@@ -14,7 +14,7 @@ from src.dagster_pipeline.partitions import (
     WEATHER_PARTITIONS,
     forecast_key_from_partition,
 )
-from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION
+from src.ingestion.contract import FORECAST_GEOGRAPHY_VERSION
 from src.retention.grib_files import database_run_times, prune_grib_files
 from src.database.forecast import (
     SOURCE_GRID_ID,
@@ -47,7 +47,7 @@ def normalized_icon_gemeinde_bridge(context: dg.AssetExecutionContext) -> None:
         connection.commit()  # release the view locks before the rebuild
         cells, rows, gemeinden = connection.execute(
             "SELECT * FROM normalized.refresh_icon_bridge(%s, %s)",
-            (CENSUS_GEOGRAPHY_VERSION, SOURCE_GRID_ID),
+            (FORECAST_GEOGRAPHY_VERSION, SOURCE_GRID_ID),
         ).fetchone()
         if not cells:
             # Raised inside the transaction, so the previous bridge is kept.
@@ -57,7 +57,7 @@ def normalized_icon_gemeinde_bridge(context: dg.AssetExecutionContext) -> None:
             )
     context.add_output_metadata(
         {
-            "geography_version": CENSUS_GEOGRAPHY_VERSION,
+            "geography_version": FORECAST_GEOGRAPHY_VERSION,
             "source_grid_id": SOURCE_GRID_ID,
             "cell_count": int(cells),
             "bridge_row_count": int(rows),
@@ -108,7 +108,7 @@ def analytical_current_forecast_25h(context: dg.AssetExecutionContext) -> None:
             raise RuntimeError("No complete Germany forecast run (25 lead times) exists")
         kept, deleted_cells, deleted_gemeinden = connection.execute(
             "SELECT * FROM normalized.prune_forecast(%s, %s)",
-            (CENSUS_GEOGRAPHY_VERSION, KEEP_COMPLETE_RUNS),
+            (FORECAST_GEOGRAPHY_VERSION, KEEP_COMPLETE_RUNS),
         ).fetchone()
         database_runs = database_run_times(connection)
         counts = connection.execute(

@@ -133,12 +133,25 @@ def test_partition_aggregation_and_retention_keeps_two_runs() -> None:
             ).fetchone()[0]
             assert current == runs[2]  # incomplete newer run is not current
 
-            kept, cells, gemeinden = connection.execute(
+            def fixture_rows():
+                return connection.execute(
+                    """
+                    SELECT (SELECT COUNT(*) FROM normalized.icon_cell_value WHERE run_time_utc = ANY(%s)),
+                           (SELECT COUNT(*) FROM normalized.gemeinde_forecast WHERE geography_version = %s)
+                    """,
+                    (runs, FIXTURE),
+                ).fetchone()
+
+            # Counted on the fixture only: pruning for a version also drops
+            # runs of every other version (ADR 022), here the installed ones.
+            cells_before, gemeinden_before = fixture_rows()
+            kept = connection.execute(
                 "SELECT * FROM normalized.prune_forecast(%s, 2)", (FIXTURE,)
-            ).fetchone()
+            ).fetchone()[0]
+            cells_after, gemeinden_after = fixture_rows()
             assert kept == runs[1]
-            assert gemeinden == 2 * 25
-            assert cells == 3 * 25
+            assert gemeinden_before - gemeinden_after == 2 * 25
+            assert cells_before - cells_after == 3 * 25
             remaining = [
                 r[0] for r in connection.execute(
                     "SELECT DISTINCT run_time_utc FROM normalized.gemeinde_forecast "
@@ -233,3 +246,98 @@ def test_summaries_take_the_earliest_hour_on_a_tie() -> None:
     for level, by_column in hours.items():
         for column, hour in by_column.items():
             assert hour == expected[columns[column]], (level, column)
+
+
+@pytest.mark.integration
+def test_retention_drops_the_old_geography_once_the_new_one_is_complete() -> None:
+    """ADR 022: a run keeps the geography version it started on; runs of the
+    old version stay while the first run on the new version is loading, and
+    go as soon as it is complete."""
+    from src.database.connection import database_connection
+    from src.database.forecast import apply_forecast_schema
+
+    # Inside this rolled-back transaction the installed runs are a third
+    # version; they are older than the fixture runs and count as "old" too.
+    old, new = "fixture-old", "fixture-new"
+    square = (
+        "SRID=3035;MULTIPOLYGON(((4500000 3200000,4501000 3200000,"
+        "4501000 3201000,4500000 3201000,4500000 3200000)))"
+    )
+    base = datetime(2099, 2, 1, tzinfo=timezone.utc)
+    runs = [base + timedelta(hours=h) for h in range(4)]
+
+    def load(connection, version, run, leads):
+        connection.execute(
+            "INSERT INTO normalized.forecast_run VALUES (%s, %s, %s)", (run, version, GRID)
+        )
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO normalized.gemeinde_forecast VALUES (%s,%s,%s,%s,%s,%s,5,2)",
+                [(run, f"PT{h:03d}H00M", run + timedelta(hours=h), version, GRID,
+                  "990010000001") for h in range(leads)],
+            )
+
+    def remaining(connection):
+        return [
+            (r[0], r[1]) for r in connection.execute(
+                "SELECT geography_version, run_time_utc FROM normalized.forecast_run_completeness "
+                "WHERE geography_version IN (%s, %s) ORDER BY 2", (old, new)
+            )
+        ]
+
+    with database_connection(application_name="datlas_retention_test") as connection:
+        with connection.transaction(force_rollback=True):
+            apply_forecast_schema(connection)
+            for version in (old, new):
+                connection.execute(
+                    "INSERT INTO normalized.land VALUES (%s,'99','Fixland',%s,1e6,'f')", (version, square)
+                )
+                connection.execute(
+                    "INSERT INTO normalized.kreis VALUES (%s,'99001','99','Fixkreis','Kreis',NULL,%s,1e6,'f')",
+                    (version, square),
+                )
+                connection.execute(
+                    "INSERT INTO normalized.gemeinde VALUES "
+                    "(%s,'990010000001','99001001','99001','99','Fixdorf','Gemeinde',false,%s,1e6,'f')",
+                    (version, square),
+                )
+            load(connection, old, runs[0], 25)
+            load(connection, old, runs[1], 25)
+            load(connection, new, runs[2], 10)  # first run on the new version, loading
+
+            # A run keeps its version: a partition for another version is refused.
+            connection.execute(
+                "CREATE TEMP TABLE cell_stage (cell_index integer PRIMARY KEY, temperature_k double "
+                "precision, relative_humidity_percent double precision, wind_u_10m_ms double "
+                "precision, wind_v_10m_ms double precision) ON COMMIT DROP"
+            )
+            with pytest.raises(psycopg.errors.RaiseException, match="is registered for fixture-new"):
+                with connection.transaction():
+                    connection.execute(
+                        "SELECT * FROM normalized.refresh_forecast_partition(%s,%s,%s,%s,%s)",
+                        (runs[2], "PT000H00M", runs[2], old, GRID),
+                    )
+
+            connection.execute("SELECT * FROM normalized.prune_forecast(%s, 2)", (new,)).fetchone()
+            while_loading = remaining(connection)
+            current_while_loading = connection.execute(
+                "SELECT geography_version, run_time_utc FROM analytical.current_run"
+            ).fetchone()
+
+            with connection.cursor() as cursor:
+                cursor.executemany(
+                    "INSERT INTO normalized.gemeinde_forecast VALUES (%s,%s,%s,%s,%s,%s,5,2)",
+                    [(runs[2], f"PT{h:03d}H00M", runs[2] + timedelta(hours=h), new, GRID,
+                      "990010000001") for h in range(10, 25)],
+                )
+            connection.execute("SELECT * FROM normalized.prune_forecast(%s, 2)", (new,)).fetchone()
+            after = remaining(connection)
+            registered = [r[0] for r in connection.execute(
+                "SELECT geography_version FROM normalized.forecast_run WHERE run_time_utc = ANY(%s)",
+                (runs,),
+            )]
+
+    assert while_loading == [(old, runs[0]), (old, runs[1]), (new, runs[2])]
+    assert current_while_loading == (old, runs[1])
+    assert after == [(new, runs[2])]
+    assert registered == [new]
