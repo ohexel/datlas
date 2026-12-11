@@ -31,8 +31,23 @@ def _all(sql: str, params: tuple | dict = ()) -> list[tuple]:
         return connection.execute(sql, params).fetchall()
 
 
+def _regions_on(day, table: str) -> int:
+    """Number of Kreise or Länder of the geography verified for a date (ADR 022)."""
+    from src.ingestion.contract import geography_for
+
+    return geography_for(day).vg250.feature_counts[{"kreis": "krs", "land": "lan"}[table]][1]
+
+
+# Until WP9 of ADR 022, the export still draws every theme on the 2022 tiles
+# and refuses data on another geography.
+EXPORT_PER_VERSION_PENDING = pytest.mark.xfail(
+    reason="ADR 022 WP9: export and tiles per geography version", strict=True
+)
+
+
 def test_all_checks_pass_on_installed_data() -> None:
     from src.dagster_pipeline.checks.database_spatial import SPATIAL_CHECKS
+    from src.dagster_pipeline.checks.destatis import DESTATIS_CHECKS
     from src.dagster_pipeline.checks.employment import EMPLOYMENT_CHECKS
     from src.dagster_pipeline.checks.forecast import FORECAST_CHECKS
     from src.dagster_pipeline.checks.normalized import NORMALIZED_CHECKS
@@ -44,6 +59,7 @@ def test_all_checks_pass_on_installed_data() -> None:
         *SPATIAL_CHECKS,
         *RAW_CHECKS,
         *NORMALIZED_CHECKS,
+        *DESTATIS_CHECKS,
         *FORECAST_CHECKS,
         *EMPLOYMENT_CHECKS,
         *SECTOR_CHECKS,
@@ -199,6 +215,8 @@ def test_employment_export_is_complete() -> None:
 # Third theme: sectors, after python -m src.run_sectors
 # ---------------------------------------------------------------------------
 def test_sector_view_covers_every_kreis_and_land_with_an_explicit_status() -> None:
+    (kreis_date,) = _one("SELECT MAX(reference_date) FROM analytical.current_sectors WHERE level = 'krs'")
+    (land_date,) = _one("SELECT MAX(reference_date) FROM analytical.current_sectors WHERE level = 'lan'")
     rows = dict(
         ((level, status), count)
         for level, status, count in _all(
@@ -208,7 +226,11 @@ def test_sector_view_covers_every_kreis_and_land_with_an_explicit_status() -> No
             """
         )
     )
-    assert rows == {("krs", "value"): KREISE, ("lan", "value"): LAENDER, ("sta", "value"): 1}
+    assert rows == {
+        ("krs", "value"): _regions_on(kreis_date, "kreis"),
+        ("lan", "value"): _regions_on(land_date, "land"),
+        ("sta", "value"): 1,
+    }
     # Land groups are own calculations with a stated basis; Kreis groups are
     # published as they are.
     bases = {
@@ -244,22 +266,23 @@ def test_sector_view_covers_every_kreis_and_land_with_an_explicit_status() -> No
 def test_regionalreport_counts_employees_at_place_of_work() -> None:
     # Where both BA products have the same date (30 June), the Kreis totals of
     # the Regionalreport equal the Gemeindedaten's employees at place of work.
-    compared, different = _one(
+    # Each source keeps one geography version per date (ADR 022).
+    day, compared, different = _one(
         """
-        SELECT COUNT(*), COUNT(*) FILTER (WHERE r.value <> g.value)
+        SELECT MIN(r.reference_date), COUNT(*), COUNT(*) FILTER (WHERE r.value <> g.value)
         FROM normalized.indicator_value AS r
         JOIN normalized.indicator_value AS g
           ON g.level = 'krs' AND g.region_key = r.region_key
          AND g.reference_date = r.reference_date
-         AND g.geography_version = r.geography_version
          AND g.indicator_code = 'employees_workplace' AND g.value_status = 'value'
         WHERE r.level = 'krs' AND r.indicator_code = 'sector_total' AND r.value_status = 'value'
         """
     )
-    assert compared == KREISE
+    assert compared == _regions_on(day, "kreis")
     assert different == 0
 
 
+@EXPORT_PER_VERSION_PENDING
 def test_sector_export_is_complete() -> None:
     from src.export_germany_dashboard import collect_sectors
 

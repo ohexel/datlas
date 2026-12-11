@@ -532,7 +532,8 @@ class BaRegionalreportContract:
     # the indicator code each row feeds (None: kept in raw, used by checks).
     sector_rows: tuple[tuple[str, str | None, str], ...]
     quarters_per_file: int
-    # Kreis keys are those of the hierarchy (400 for VG250 2022).
+    # Kreis keys are those of the geography verified for the file date
+    # (ADR 022): 400 in 2025, 401 from 2026.
     probe_kreis_key: str
 
     def url(self, kreis_key: str, file_date: date) -> str:
@@ -652,34 +653,13 @@ class SectorSourceDiscrepancy:
     note_de: str
 
 
-# Observed on 14 Nov 2026 in the files for 31 Mar 2026: Main-Kinzig-Kreis
-# falls from 142,459 to 93,730 employees (-34 %), and the Kreise of Hessen fall
-# 47,649 short of the Land. First taken for an error in the BA's figures; the
-# cause (found 29 Nov 2026) is a boundary change: Hanau left the Kreis on
-# 1 Jan 2026 as kreisfreie Stadt 06415 (Gemeinde 06435014 -> 06415000;
-# Destatis Gebietsänderungen 2026, 06/2026/0013-R). The BA reports each quarter
-# on the territory of its reporting date and now has 401 Kreise; datlas loads
-# only the 400 Kreise of its 2022 geography, so Hanau's file (bst-reg-06415, 47,649
-# employees, equal to the gap in every section) is never downloaded.
-# The BA's figures are complete. The entry covers 31 Mar 2026 only: from the
-# 30 Jun 2026 file (due January 2027) the same gap fails check 14 until the
-# geography is updated or Hanau is mapped to its old Kreis.
-SECTOR_SOURCE_DISCREPANCIES: tuple[SectorSourceDiscrepancy, ...] = (
-    SectorSourceDiscrepancy(
-        quarter=date(2026, 3, 31),
-        land_key="06",
-        kreis_key="06435",
-        kreise_below_land=47_649,
-        note_de=(
-            "Hanau ist seit dem 1. Januar 2026 kreisfrei und gehört nicht mehr zum "
-            "Main-Kinzig-Kreis. Die BA weist den Kreis zum 31. März 2026 ohne Hanau "
-            "aus, die Karte zeigt aber noch die Kreisgrenzen vom 31.12.2022 mit Hanau. "
-            "Die 47.649 Beschäftigten in Hanau sind deshalb im Wert für Hessen "
-            "enthalten, aber in keinem Kreis der Karte. Die Zahlen der BA sind "
-            "vollständig."
-        ),
-    ),
-)
+# Reviewed gaps in the BA's own figures (none at present). The Hessen gap of
+# 31 Mar 2026 (47,649) was once listed here as a BA discrepancy; its cause
+# was Hanau becoming kreisfreie Stadt 06415 on 1 Jan 2026. Since ADR 022 each
+# quarter is loaded on the geography of its date, Hanau's file included,
+# and Hessen adds up exactly. Only genuine discrepancies of the source
+# belong here, never a territorial change.
+SECTOR_SOURCE_DISCREPANCIES: tuple[SectorSourceDiscrepancy, ...] = ()
 # Germany includes employees who cannot be assigned to a Land (Gemeindedaten:
 # 2,160 on 30 Jun 2025); the gap may not exceed this share of Germany.
 MAX_UNASSIGNED_SHARE = 1e-4

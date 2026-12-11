@@ -6,8 +6,9 @@ Usage:
 
 Needs the hierarchy from python -m src.run_static first; the check
 against the Gemeindedaten uses python -m src.run_employment when it
-was run. A first run downloads 434 files one at a time with a 3 s pause (about 22
-minutes); files already on disk are not downloaded again. Safe to repeat.
+was run. A first run downloads about 435 files (one per Kreis of the geography
+of the file date, 401 from 2026, and the WZ booklets) one at a time with a 3 s
+pause (about 22 minutes); files already on disk are not downloaded again. Safe to repeat.
 
 If the BA statistics server answers HTTP 429 (too many requests) and keeps
 doing so after waiting, the run stops, records a cool-down in
@@ -44,7 +45,7 @@ def _files_on_disk(file_date: date, project_root: Path) -> int:
 def _rate_limit_message(file_date: date, project_root: Path, until) -> str:
     return (
         f"The BA statistics server asked us to slow down (HTTP 429). "
-        f"{_files_on_disk(file_date, project_root)} of 400 Kreis files for {file_date} are on disk "
+        f"{_files_on_disk(file_date, project_root)} Kreis files for {file_date} are on disk "
         f"and will not be downloaded again. Run the same command again after "
         f"{until.astimezone().isoformat(timespec='minutes')}."
     )

@@ -226,7 +226,36 @@ def upsert_sector_quality_notes(connection: Connection) -> None:
         )
 
 
-def refresh_sectors(geography_version: str = CENSUS_GEOGRAPHY_VERSION) -> IndicatorRefreshSummary:
+@dataclass(frozen=True)
+class SectorRefreshSummary:
+    reference_date: str
+    # quarter -> geography version (ADR 022)
+    geography_versions: dict[str, str]
+    # "<version>:<source>:<level>:<value_status>" -> rows
+    rows: dict[str, int]
+
+
+def sector_quarter_versions(connection: Connection) -> dict[date, str]:
+    """Every quarter in the raw sector tables with the geography verified for
+    it. Raises GeographyNotVerified for a quarter no version covers, instead
+    of putting it on another territory."""
+    from src.ingestion.contract import geography_for
+
+    quarters = [
+        row[0]
+        for row in connection.execute(
+            """
+            SELECT quarter_date FROM raw.ba_regionalreport WHERE table_name = '2.3'
+            UNION
+            SELECT file_date FROM raw.ba_wz_heft
+            ORDER BY 1
+            """
+        )
+    ]
+    return {quarter: geography_for(quarter).version for quarter in quarters}
+
+
+def refresh_sectors() -> SectorRefreshSummary:
     from src.ingestion.ba_sectors import apply_sector_schema
 
     with database_connection(application_name="datlas_sectors") as connection:
@@ -235,9 +264,10 @@ def refresh_sectors(geography_version: str = CENSUS_GEOGRAPHY_VERSION) -> Indica
         for table in ("raw.ba_regionalreport", "raw.ba_wz_heft", "normalized.indicator",
                       "normalized.indicator_sum_component"):
             connection.execute(f"ANALYZE {table}")
+        versions = sector_quarter_versions(connection)
         rows = connection.execute(
-            "SELECT * FROM normalized.refresh_ba_sectors(%s, %s)",
-            (geography_version, sector_row_indicators()),
+            "SELECT * FROM normalized.refresh_ba_sectors(%s, %s, %s)",
+            (list(versions), list(versions.values()), sector_row_indicators()),
         ).fetchall()
         upsert_sector_quality_notes(connection)
         newest = connection.execute(
@@ -245,8 +275,11 @@ def refresh_sectors(geography_version: str = CENSUS_GEOGRAPHY_VERSION) -> Indica
         ).fetchone()[0]
     if not rows:
         raise RuntimeError("refresh_ba_sectors returned no summary")
-    return IndicatorRefreshSummary(
+    return SectorRefreshSummary(
         reference_date=newest.isoformat() if newest else "",
-        geography_version=geography_version,
-        rows={f"{source}:{level}:{status}": int(count) for source, level, status, count in rows},
+        geography_versions={quarter.isoformat(): version for quarter, version in versions.items()},
+        rows={
+            f"{version}:{source}:{level}:{status}": int(count)
+            for version, source, level, status, count in rows
+        },
     )

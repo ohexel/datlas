@@ -18,11 +18,11 @@ from src.ingestion.ba_sectors import (
     PoliteClient,
     acquire_regionalreports,
     acquire_wz_hefte,
-    kreis_keys,
+    file_kreis_keys,
     load_regionalreport_raw,
     load_wz_heft_raw,
 )
-from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION, SECTOR_LATEST_KNOWN
+from src.ingestion.contract import SECTOR_LATEST_KNOWN
 from src.database.indicators import refresh_sectors
 
 
@@ -66,18 +66,18 @@ def raw_ba_wz_heft(context: dg.AssetExecutionContext, config: SectorConfig) -> N
     group_name=SECTORS_GROUP,
     description=(
         "BA Regionalreport über Beschäftigte, tables 2.1 and 2.3, one file per "
-        "Kreis of the hierarchy for the configured quarter (five quarters per "
-        "file), downloaded one at a time, as delivered."
+        "Kreis of the geography verified for the configured quarter (five "
+        "quarters per file), downloaded one at a time, as delivered."
     ),
 )
 def raw_ba_regionalreport(context: dg.AssetExecutionContext, config: SectorConfig) -> None:
     file_date = date.fromisoformat(config.file_date)
     with database_connection(application_name="datlas_sector_keys") as connection:
-        keys = kreis_keys(connection, CENSUS_GEOGRAPHY_VERSION)
+        keys = file_kreis_keys(connection, file_date)
     with requests.Session() as session:
         client = PoliteClient(session, pause_seconds=config.pause_seconds)
         files = acquire_regionalreports(client, file_date, keys)
-    result = load_regionalreport_raw(file_date, CENSUS_GEOGRAPHY_VERSION)
+    result = load_regionalreport_raw(file_date)
     context.add_output_metadata(
         {
             "file_date": file_date.isoformat(),
@@ -97,12 +97,12 @@ def raw_ba_regionalreport(context: dg.AssetExecutionContext, config: SectorConfi
     description=(
         "Sector rows of normalized.indicator_value: Kreise (Regionalreport, "
         "all quarters, newest file per quarter) and Länder and Germany (WZ "
-        "booklets), each value with its status. Served by "
-        "analytical.current_sectors."
+        "booklets), each value with its status, each quarter on the geography "
+        "verified for its date (ADR 022). Served by analytical.current_sectors."
     ),
 )
 def normalized_sector_values(context: dg.AssetExecutionContext) -> None:
-    context.add_output_metadata(asdict(refresh_sectors(CENSUS_GEOGRAPHY_VERSION)))
+    context.add_output_metadata(asdict(refresh_sectors()))
 
 
 SECTOR_ASSETS = [
