@@ -161,6 +161,14 @@ CENSUS_GEOGRAPHY_VERSION = "vg250-2022-12-31"
 FORECAST_GEOGRAPHY_VERSION = "vg250-2026-01-01"
 
 
+# Population weights and hover population of the forecast geography (ADR
+# 022, D1 b): the Destatis update (Fortschreibung on the basis of Zensus
+# 2022) from the Gemeinde list of this date, whose territory is the forecast
+# geography. The 30.09.2026 list carries the population of 31.12.2025; the
+# yearly figure arrives with each third-quarter list.
+FORECAST_POPULATION_TERRITORIAL_DATE = date(2026, 9, 30)
+
+
 def geography_version(version: str) -> GeographyVersion:
     for candidate in GEOGRAPHY_VERSIONS:
         if candidate.version == version:

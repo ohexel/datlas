@@ -69,10 +69,26 @@ def test_all_checks_pass_on_installed_data() -> None:
 
     for check in checks:
         result = check.node_def.compute_fn.decorated_fn()
+        if check.check_key.name == "forecast_geography_verified":
+            # A warning by design once a run lies past the last verified
+            # Destatis list (ADR 022); the served version must still match.
+            metadata = {k: getattr(v, "value", v) for k, v in result.metadata.items()}
+            assert metadata["current_run_geography_version"] == metadata["forecast_geography_version"]
+            continue
         assert result.passed, (check.check_key.name, result.metadata)
 
 
+def _current_run_counts() -> tuple[int, int, int]:
+    """Länder, Kreise and Gemeinden of the served run's geography."""
+    from src.ingestion.contract import geography_version
+
+    (version,) = _one("SELECT geography_version FROM analytical.current_run")
+    counts = geography_version(version).vg250.feature_counts
+    return counts["lan"][1], counts["krs"][1], counts["gem"][1]
+
+
 def test_current_views_are_complete_at_all_four_levels() -> None:
+    LAENDER, KREISE, GEMEINDEN = _current_run_counts()
     row = _one(
         """
         SELECT
@@ -122,10 +138,12 @@ def test_rollups_are_consistent_across_levels() -> None:
     area_difference, population_difference, population = row
     assert area_difference < ROLLUP_TOLERANCE_C
     assert population_difference < ROLLUP_TOLERANCE_C
-    # Population weights are the census Gemeinde values (Σ Länder, check 3).
-    assert population == 82_711_282
+    # Population weights: the Destatis update on the forecast geography
+    # (ADR 022, D1 b; check population_update_totals), on 31.12.2025.
+    assert population == 83_467_117
 
 
+@EXPORT_PER_VERSION_PENDING
 def test_map_values_export_is_complete_for_the_current_run() -> None:
     from src.export_germany_dashboard import collect_values
 

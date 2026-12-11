@@ -1,5 +1,7 @@
 """Germany checks 4-6. Thresholds are documented in docs/pipeline.md."""
 
+from datetime import timedelta
+
 import dagster as dg
 
 from src.database.connection import database_connection
@@ -7,7 +9,7 @@ from src.dagster_pipeline.assets.forecast import (
     ANALYTICAL_CURRENT_FORECAST_KEY,
     NORMALIZED_ICON_BRIDGE_KEY,
 )
-from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION
+from src.ingestion.contract import FORECAST_GEOGRAPHY_VERSION, geography_version
 from src.database.forecast import SOURCE_GRID_ID
 
 
@@ -25,7 +27,7 @@ def bridge_coverage() -> dg.AssetCheckResult:
     with database_connection(application_name="datlas_check4") as connection:
         exceptions = connection.execute(
             "SELECT * FROM normalized.check_bridge_coverage(%s, %s, %s)",
-            (CENSUS_GEOGRAPHY_VERSION, SOURCE_GRID_ID, MIN_BRIDGE_COVERAGE),
+            (FORECAST_GEOGRAPHY_VERSION, SOURCE_GRID_ID, MIN_BRIDGE_COVERAGE),
         ).fetchall()
         low, high, gemeinden = connection.execute(
             """
@@ -36,11 +38,12 @@ def bridge_coverage() -> dg.AssetCheckResult:
                 GROUP BY ars
             ) AS coverage
             """,
-            (CENSUS_GEOGRAPHY_VERSION, SOURCE_GRID_ID),
+            (FORECAST_GEOGRAPHY_VERSION, SOURCE_GRID_ID),
         ).fetchone()
     return dg.AssetCheckResult(
         passed=not exceptions and int(gemeinden) > 0,
         metadata={
+            "geography_version": FORECAST_GEOGRAPHY_VERSION,
             "min_coverage": MIN_BRIDGE_COVERAGE,
             "gemeinden_in_bridge": int(gemeinden),
             "observed_min_coverage": float(low or 0),
@@ -64,12 +67,10 @@ def forecast_completeness() -> dg.AssetCheckResult:
         runs = connection.execute(
             """
             SELECT run_time_utc, lead_time_count, gemeinde_lead_row_count,
-                   expected_row_count, is_complete
+                   expected_row_count, is_complete, geography_version
             FROM normalized.forecast_run_completeness
-            WHERE geography_version = %s
             ORDER BY run_time_utc DESC
-            """,
-            (CENSUS_GEOGRAPHY_VERSION,),
+            """
         ).fetchall()
         current = connection.execute(
             "SELECT run_time_utc FROM analytical.current_run"
@@ -82,7 +83,7 @@ def forecast_completeness() -> dg.AssetCheckResult:
         metadata={
             "current_run_time_utc": None if served is None else served.isoformat(),
             "runs": [
-                f"{r[0].isoformat()}: {r[1]}/25 leads, {r[2]}/{r[3]} rows, "
+                f"{r[0].isoformat()} ({r[5]}): {r[1]}/25 leads, {r[2]}/{r[3]} rows, "
                 f"{'complete' if r[4] else 'incomplete'}"
                 for r in runs
             ],
@@ -151,8 +152,48 @@ def forecast_plausibility() -> dg.AssetCheckResult:
     )
 
 
+@dg.asset_check(asset=ANALYTICAL_CURRENT_FORECAST_KEY, name="forecast_geography_verified")
+def forecast_geography_verified() -> dg.AssetCheckResult:
+    """The served run is on the forecast geography, and its valid times lie
+    inside that version's verified range (ADR 022). Warning only: after the
+    last verified Destatis list, a newer territorial change may exist that
+    no source has shown yet; extend the range once the next list matches."""
+    with database_connection(application_name="datlas_forecast_geography") as connection:
+        current = connection.execute(
+            "SELECT geography_version, run_time_utc FROM analytical.current_run"
+        ).fetchone()
+    geography = geography_version(FORECAST_GEOGRAPHY_VERSION)
+    if current is None:
+        return dg.AssetCheckResult(
+            passed=False, severity=dg.AssetCheckSeverity.WARN,
+            metadata={"current_run": None},
+            description="No complete run is served.",
+        )
+    version, run_time = current
+    last_valid = (run_time + timedelta(hours=24)).date()
+    return dg.AssetCheckResult(
+        passed=version == FORECAST_GEOGRAPHY_VERSION and geography.covers(last_valid),
+        severity=dg.AssetCheckSeverity.WARN,
+        metadata={
+            "current_run_time_utc": run_time.isoformat(),
+            "current_run_geography_version": version,
+            "forecast_geography_version": FORECAST_GEOGRAPHY_VERSION,
+            "verified_from": geography.verified_from.isoformat(),
+            "verified_to": geography.verified_to.isoformat(),
+            "last_valid_date": last_valid.isoformat(),
+        },
+        description=(
+            "The served run is on the forecast geography and its last valid "
+            "date is inside the range verified against the Destatis Gemeinde "
+            "lists. Warning only: a date past the range means no newer list "
+            "has been checked yet, not that the boundaries are wrong."
+        ),
+    )
+
+
 FORECAST_CHECKS = [
     bridge_coverage,
     forecast_completeness,
     forecast_plausibility,
+    forecast_geography_verified,
 ]
