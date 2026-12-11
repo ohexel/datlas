@@ -671,6 +671,9 @@ $$;
 -- Retention (open decision 3): keep the newest complete run, the complete
 -- run before it, and any newer run that is still loading. Database rows
 -- only; GRIB files are never deleted here.
+-- Runs of another geography version (ADR 022) go as soon as p_geography_version
+-- has one complete run: the served run is then on the new version, and
+-- runs of two versions cannot be compared or mixed.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION normalized.prune_forecast(
     p_geography_version text,
@@ -686,7 +689,25 @@ DECLARE
     v_cutoff timestamp with time zone;
     v_cells bigint := 0;
     v_gemeinden bigint := 0;
+    v_old_cells bigint := 0;
+    v_old_gemeinden bigint := 0;
 BEGIN
+    IF EXISTS (
+        SELECT 1 FROM normalized.forecast_run_completeness AS c
+        WHERE c.geography_version = p_geography_version AND c.is_complete
+    ) THEN
+        DELETE FROM normalized.icon_cell_value AS w
+        USING normalized.forecast_run AS r
+        WHERE r.run_time_utc = w.run_time_utc
+          AND r.geography_version <> p_geography_version;
+        GET DIAGNOSTICS v_old_cells = ROW_COUNT;
+        DELETE FROM normalized.forecast_run AS r
+        WHERE r.geography_version <> p_geography_version;
+        DELETE FROM normalized.gemeinde_forecast AS f
+        WHERE f.geography_version <> p_geography_version;
+        GET DIAGNOSTICS v_old_gemeinden = ROW_COUNT;
+    END IF;
+
     SELECT MIN(kept.run_time_utc) INTO v_cutoff
     FROM (
         SELECT c.run_time_utc
@@ -701,7 +722,7 @@ BEGIN
         SELECT COUNT(*) FROM normalized.forecast_run_completeness AS c
         WHERE c.geography_version = p_geography_version AND c.is_complete
     ) < p_keep_complete_runs THEN
-        RETURN QUERY SELECT v_cutoff, 0::bigint, 0::bigint;
+        RETURN QUERY SELECT v_cutoff, v_old_cells, v_old_gemeinden;
         RETURN;
     END IF;
 
@@ -720,6 +741,6 @@ BEGIN
       AND f.run_time_utc < v_cutoff;
     GET DIAGNOSTICS v_gemeinden = ROW_COUNT;
 
-    RETURN QUERY SELECT v_cutoff, v_cells, v_gemeinden;
+    RETURN QUERY SELECT v_cutoff, v_cells + v_old_cells, v_gemeinden + v_old_gemeinden;
 END;
 $$;

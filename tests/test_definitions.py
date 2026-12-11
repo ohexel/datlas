@@ -44,6 +44,7 @@ CHECKS = {
     "geography_matches_destatis",
     "bridge_coverage",
     "forecast_completeness",
+    "forecast_geography_verified",
     "forecast_plausibility",
     "ba_source_contract",
     "ba_column_identities",
