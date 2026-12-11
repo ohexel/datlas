@@ -1,6 +1,10 @@
 # ADR 017: Zensus 2022 population and the checks against the source
 
-Status: Accepted on the `germany-layer` branch (14 Nov 2026).
+Status: Accepted on the `germany-layer` branch (14 Nov 2026). Amended by
+[ADR 022](022-geography-per-reference-date.md): VG250 31.12.2022 stays the
+geography of Zensus 2022 and checks 1–3 only; every other theme uses the
+geography of its own reference date, and the temperature theme's population
+is the Destatis update on 31.12.2025.
 
 ## Context
 

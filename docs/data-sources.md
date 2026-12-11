@@ -19,8 +19,9 @@ derivatives; they do not automatically license this repository's software.
 
 The static job downloads the grid file when it is missing, checks its counts
 and builds every cell as a triangle in EPSG:3035 (`normalized.icon_cell`).
-Forecast values are stored for the cells that share area with a Gemeinde
-(82,381), for the two retained runs.
+Forecast values are stored for the cells that share area with a Gemeinde of
+the forecast geography (82,375 on `vg250-2026-01-01`), for the two retained
+runs.
 
 DWD's [Open Data FAQ](https://www.dwd.de/DE/leistungen/opendata/faqs_opendata.html)
 states that DWD geodata may be reused under CC BY 4.0 with source attribution.
@@ -56,7 +57,23 @@ recheck the current DWD terms before redistributing raw forecast files.
 - Publisher: Bundesamt für Kartographie und Geodäsie (BKG).
 - Product: Verwaltungsgebiete 1:250 000, levels ("Ebenen"), GeoPackage,
   UTM32s (EPSG:25832).
-- Vintage: **Stand 31.12.2022** (`aktualitaet.txt` in the archive).
+- Versions: three editions, each the geography of the reference dates it
+  was verified for (ADR 022; table below). BKG keeps every edition for 01.01.
+  and 31.12. of each year on its download server
+  (`https://daten.gdz.bkg.bund.de/produkte/vg/vg250_ebenen_0101/<year>/` and
+  `.../vg250_ebenen_1231/<year>/`).
+
+| Version | Archive | Size | SHA-256 | Verified for |
+| --- | --- | ---: | --- | --- |
+| `vg250-2022-12-31` | `vg250_ebenen_1231/2022/vg250_12-31.utm32s.gpkg.ebenen.zip` | 72,214,199 | `4a4d9590cac21028c3f120172d1ab3b026ac0a8b202d0f168e1304383ae44e59` | 15.05.2022 (Zensus) |
+| `vg250-2025-12-31` | `vg250_ebenen_1231/2025/vg250_12-31.utm32s.gpkg.ebenen.zip` | 70,627,276 | `df71d6a7ec0a0ca38e0559d9a90523a81c7948c74e7c7c3ddeab79041d1046f5` | 01.01.–31.12.2025 |
+| `vg250-2026-01-01` | `vg250_ebenen_0101/2026/vg250_01-01.utm32s.gpkg.ebenen.zip` | 70,630,747 | `6b096eb4862b4eafda9294e425fb5a6d0e7773eb5815a4d4edc78b639ec2728f` | 01.01.–30.09.2026 |
+
+The 2025 and 2026 editions use another attribution text (below). The rest of
+this section describes the 2022 edition, the Zensus geography; the same
+rules (GF = 4, checksums, raw as delivered) apply to all three.
+
+- Vintage of the Zensus geography: **Stand 31.12.2022** (`aktualitaet.txt` in the archive).
 - Source:
   `https://daten.gdz.bkg.bund.de/produkte/vg/vg250_ebenen_1231/2022/vg250_12-31.utm32s.gpkg.ebenen.zip`.
 - Archive size: 72,214,199 bytes.
@@ -76,6 +93,13 @@ recheck the current DWD terms before redistributing raw forecast files.
 
 ```text
 © GeoBasis-DE / BKG 2022 (Daten verändert)
+```
+
+For the 2025 and 2026 editions, as given in their archives:
+
+```text
+© BKG 2026 (Daten verändert), dl-de/by-2-0, Datenquellen:
+https://sgx.geodatenzentrum.de/web_public/gdz/datenquellen/datenquellen_vg_nuts.pdf
 ```
 
 **Why 31.12.2022.** Zensus 2022 Gemeinde results use the territorial status
@@ -105,6 +129,66 @@ records; normalization filters to GF = 4.
 | Länder (`lan`) | 35 | 16 |
 | Kreise (`krs`) | 430 | 400 |
 | Gemeinden (`gem`) | 11,119 | 10,990 |
+
+The 2025 and 2026 editions: Staat / Länder / Kreise / Gemeinden delivered
+11 / 34 / 433 / 11,103 and 11 / 34 / 434 / 11,094; with GF = 4,
+1 / 16 / 400 / 10,949 and 1 / 16 / 401 / 10,939 (Hanau, 06415, kreisfrei
+since 1 Jan 2026).
+
+## Destatis Gemeindeverzeichnis, quarterly lists
+
+- Publisher: Statistisches Bundesamt (Destatis).
+- Product: *Gemeindeverzeichnis: Alle politisch selbständigen Gemeinden mit
+  ausgewählten Merkmalen (Quartalsausgabe)*, xlsx, sheet
+  `Onlineprodukt_Gemeinden`: every Land, Regierungsbezirk, Kreis,
+  Gemeindeverband and Gemeinde on a quarter-end, with regional keys,
+  cadastral area and the population update (*Fortschreibung*) on the basis
+  of Zensus 2022. No geometry.
+- Source:
+  `https://www.destatis.de/DE/Themen/Laender-Regionen/Regionales/Gemeindeverzeichnis/Administrativ/Archiv/GVAuszugQ/AuszugGV<1-4>QAktuell.xlsx?__blob=publicationFile`.
+  Only the newest file of each quarter of the year is online; it replaces
+  the same quarter of the previous year without notice. The loader refuses a
+  file whose title carries another date, and the files are kept under
+  `data/raw/germany/destatis_gv/<date>/`: older quarters cannot be
+  downloaded again. Year-end extracts are archived by Destatis separately
+  (`GVAuszugJ/3112<YYYY>_Auszug_GV.xlsx`).
+- Pinned quarters (`DESTATIS_GV_CONTRACT`), each by SHA-256 and size:
+
+| Territorial date | Size | Population as of |
+| --- | ---: | --- |
+| 31.12.2025 | 1,871,216 | 31.12.2024 |
+| 31.03.2026 | 1,869,325 | 31.12.2024 |
+| 30.06.2026 | 1,868,818 | 31.12.2024 |
+| 30.09.2026 | 1,872,608 | 31.12.2025 |
+
+- Retrieval: `uv run --env-file .env python -m src.ingestion.destatis_gv
+  [--territorial-date YYYY-MM-DD]`, or the asset `raw/destatis_gv` in the job
+  `static`.
+- Loaded into: `raw.destatis_gv`, one row per list row, values as delivered
+  text.
+- Used for: the check that each geography version has the units of the
+  reference dates it serves (`geography_matches_destatis`); the Kreis
+  continuity between versions (cadastral areas); the population of the
+  forecast geography (30.09.2026 list, population on 31.12.2025).
+- Four keys in the lists have no geometry in VG250 (coastal and shared
+  territories, all with population 0); they are listed in the contract.
+- Terms: "© Statistisches Bundesamt (Destatis); Vervielfältigung und
+  Verbreitung, auch auszugsweise, mit Quellenangabe gestattet."
+- Attribution:
+
+```text
+Gemeindeverzeichnis-Informationssystem GV-ISys, © Statistisches Bundesamt
+(Destatis), 2026
+```
+
+## BKG VG-Hist (reference only)
+
+VG-Hist (`https://daten.gdz.bkg.bund.de/produkte/vg/vg-hist/`) lists every
+Kreis boundary since 1945 with its validity dates, on a geometry derived from
+VG1000. datlas does not load it. It was used once, to date the Kreis changes
+since 2022 and to confirm that no Kreis changed between 15.05. and 31.12.2022
+(ADR 022). It is the first place to look when a Destatis list shows a Kreis
+change.
 
 ## Zensus 2022 population
 
@@ -210,12 +294,15 @@ original sign in raw.
   9 employees at place of work; 10 place of residence equals place of work;
   11 commuters in; 12 commuters out; 13 establishments. Employees subject to
   social insurance only (no civil servants, self-employed or marginal jobs).
-- Territorial status: that of the reference date. Gemeinde keys are 8-digit
-  AGS; matched to `normalized.gemeinde.ags`. Against VG250 of 31 Dec 2022:
-  4 BA Gemeinden without a VG250 key (07232503 Obergeckler, 14522275 Jahnatal,
-  16061119 Uder, 16076094 Berga-Wünschendorf), 38 incorporated VG250 Gemeinden
-  without a BA row (merged after 2022; listed in `src/ingestion/contract.py`),
-  and 204 unincorporated areas without employees. Kreise: 400 of 400 match.
+- Territorial status: that of the reference date; loaded on the geography
+  verified for it (30.06.2025: `vg250-2025-12-31`, ADR 022). Gemeinde keys
+  are 8-digit AGS; matched to `normalized.gemeinde.ags`. All 10,752 BA
+  Gemeinde keys match; one incorporated Gemeinde has no BA row (07232004
+  Ammeldingen an der Our, pinned in `src/ingestion/contract.py`, to be
+  checked against the next vintage); 196 unincorporated areas have no
+  employees. Kreise: 400 of 400 match. (On VG250 of 31 Dec 2022, as loaded
+  until v3.0, 4 BA keys had no geometry and 38 merged Gemeinden had no BA
+  row.)
 - Suppression (*Geheimhaltung*, BA *Erläuterungen*): values below 3 and
   values that would allow them to be recomputed are shown as `*`; for
   Gemeinden with fewer than three establishments or a dominant establishment
@@ -248,7 +335,11 @@ Nürnberg, Stichtag: 30.6.2025
 
 Two quarterly products of the Statistik der Bundesagentur für Arbeit, both
 employees subject to social insurance at place of work, both without login
-(ADR 020). Terms of use and suppression as for the Gemeindedaten above.
+(ADR 020). Terms of use and suppression as for the Gemeindedaten above. Each
+quarter is loaded on the geography of its date: the Kreise to download come
+from that geography (400 in 2025, 401 from 31.03.2026; ADR 022). The sign `x`
+("Nachweis ist nicht sinnvoll") marks a Kreis that did not exist in a
+quarter, such as Hanau's quarters of 2025 in its 2026 file.
 
 **Regionalreport über Beschäftigte (Quartalszahlen)**, product 709, one xlsx
 per Kreis:
@@ -293,11 +384,16 @@ When presenting the data or the map, a concise attribution can read:
 ```text
 Forecast: Deutscher Wetterdienst (DWD), ICON-D2-RUC, CC BY 4.0.
 
-Administrative boundaries: © GeoBasis-DE / BKG 2022 (Daten verändert),
-dl-de/by-2-0.
+Administrative boundaries: © BKG 2026 (Daten verändert), dl-de/by-2-0,
+Datenquellen:
+https://sgx.geodatenzentrum.de/web_public/gdz/datenquellen/datenquellen_vg_nuts.pdf
 
-Population: Zensus 2022, © Statistische Ämter des Bundes und der Länder,
-Deutschland, 2026, dl-de/by-2-0.
+Population and Gemeinde lists: Gemeindeverzeichnis-Informationssystem GV-ISys,
+© Statistisches Bundesamt (Destatis), 2026.
+
+Source checks only (not on the map): © GeoBasis-DE / BKG 2022 (Daten
+verändert), dl-de/by-2-0; Zensus 2022, © Statistische Ämter des Bundes und
+der Länder, Deutschland, 2026, dl-de/by-2-0.
 
 Employment and sectors: Statistik der Bundesagentur für Arbeit
 (https://statistik.arbeitsagentur.de/); ratios, shares and Land sums of

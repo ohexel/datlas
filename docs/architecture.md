@@ -10,8 +10,9 @@ quality gates. Since v3.0 it runs on its own ([ADR 021](adr/021-separation-from-
 ## Problem and serving grain
 
 Analysts who compare regions in Germany need values on the official
-administrative hierarchy: Bund → 16 Länder → 400 Kreise → 10,990 Gemeinden.
-datlas serves measurements at the levels the sources publish, with an explicit
+administrative hierarchy: Bund → 16 Länder → 401 Kreise → 10,939 Gemeinden
+(since 1 Jan 2026), on the boundaries that held on each value's reference
+date (ADR 022). datlas serves measurements at the levels the sources publish, with an explicit
 status wherever a value is suppressed or not reported. It does not classify
 values or set thresholds (ADR 007).
 
@@ -26,7 +27,8 @@ values or set thresholds (ADR 007).
 ```mermaid
 flowchart TD
     GRID["DWD ICON-D2 grid file"] --> STATIC["static"]
-    VG["BKG VG250 boundaries"] --> STATIC
+    VG["BKG VG250 boundaries, one version per verified date range"] --> STATIC
+    DGV["Destatis Gemeinde lists, quarterly"] --> STATIC
     ZEN["Zensus 2022 population"] --> STATIC
     STATIC --> HIER["Hierarchy and population"]
     STATIC --> BRIDGE["Cells in EPSG:3035 and cell-to-Gemeinde bridge"]
@@ -71,8 +73,9 @@ service, or a decision system.
 | --- | --- | --- | --- |
 | DWD ICON-D2 grid (`icon_grid_0047_R19B07_L`) | 542,040 triangular cells | Static; downloaded once when missing | Cell geometry of the forecast fields. |
 | DWD ICON-D2-RUC | Forecast run, lead time, grid cell | Hourly runs, kept by DWD for about 24 hours | Temperature, humidity and wind fields. |
-| BKG VG250 | Staat, Länder, Kreise, Gemeinden; status 31 Dec 2022, EPSG:25832 | Static (one vintage, checksum pinned) | Administrative hierarchy and geometry. |
-| Zensus 2022 table 1000A-1003 | Länder, Kreise, Gemeinden; reference date 15 May 2022 | Static (one census, checksum pinned) | Total population per region and the published totals for the source checks. |
+| BKG VG250 | Staat, Länder, Kreise, Gemeinden; editions 31 Dec 2022, 31 Dec 2025 and 1 Jan 2026, EPSG:25832 | Static; one geography version per edition, each with the reference dates it is verified for (ADR 022); checksums pinned | Administrative hierarchy and geometry. |
+| Destatis Gemeinde lists | Länder, Kreise, Gemeinden on each quarter-end; keys, cadastral area, population update | Quarterly; each list pinned by checksum and kept (only the newest per quarter of the year is online) | Verifies each geography version for its dates; Kreis continuity; population of the forecast geography. |
+| Zensus 2022 table 1000A-1003 | Länder, Kreise, Gemeinden; reference date 15 May 2022 | Static (one census, checksum pinned) | Population checks 1–3 on the 2022 geography and the published totals. |
 | BA Gemeindedaten (product 229) | Germany, Länder, Kreise, Gemeinden; reference date 30 June | Yearly (January); structure contract for every vintage, checksum pinned for the known one | Employees by place of residence and of work, commuters, establishments. |
 | BA Regionalreport über Beschäftigte (product 709) | Kreise; quarterly, five quarters per file | Quarterly (about six months after the quarter); structure contract | WZ sections and three manufacturing groups. |
 | BA Beschäftigte nach Wirtschaftszweigen | Länder and Germany; quarterly | Quarterly; structure contract | Every WZ division (motor vehicles, mechanical engineering, chemicals, steel). |
@@ -91,8 +94,8 @@ the objects with those the files declare.
 
 | Schema | Relations |
 | --- | --- |
-| `raw` | `icon_grid_source`, `icon_grid_vertex`, `icon_grid_cell_vertex`, `vg250`, `zensus2022_population`, `ba_gemeindedaten`, `ba_regionalreport`, `ba_wz_heft` |
-| `normalized` | `icon_cell` (every grid cell in EPSG:3035), `icon_geometry_rejected`; `land`, `kreis`, `gemeinde` (hierarchy, EPSG:3035 geometry, area), `gemeinde_population`, `zensus_published_population`; `icon_cell_gemeinde_bridge`, `forecast_run`, `icon_cell_value`, `gemeinde_forecast`; `indicator_source`, `indicator`, `indicator_value` (theme-independent indicators, ADR 019), `indicator_sum_component` (declared sums), `indicator_quality_note` (reviewed source discrepancies) |
+| `raw` | `icon_grid_source`, `icon_grid_vertex`, `icon_grid_cell_vertex`, `vg250`, `destatis_gv`, `zensus2022_population`, `ba_gemeindedaten`, `ba_regionalreport`, `ba_wz_heft` |
+| `normalized` | `icon_cell` (every grid cell in EPSG:3035), `icon_geometry_rejected`; `land`, `kreis`, `gemeinde` (hierarchy, EPSG:3035 geometry, area), `gemeinde_population`, `zensus_published_population`; `icon_cell_gemeinde_bridge`, `forecast_run`, `icon_cell_value`, `gemeinde_forecast`; `indicator_source`, `indicator`, `indicator_value` (theme-independent indicators, ADR 019), `indicator_sum_component` (declared sums), `indicator_quality_note` (reviewed source discrepancies), `kreis_continuity` (same territory between two geography versions) |
 | `analytical` | `current_run`; `current_{gemeinde,kreis,land,bund}_forecast_25h`; `current_{gemeinde,kreis,land,bund}_summary`; `current_employment`; `current_sectors` |
 
 ## Forecast path
@@ -111,9 +114,11 @@ Kreis, Land and Bund values are rolled up from Gemeinden with an area and a
 population weighting (ADR 015). The `_summary` views hold the 24-hour maximum
 and minimum of each measure and its time, with one rule for all four levels
 (highest or lowest value, earliest time on a tie). The `current_*` views show
-the newest run in which every Gemeinde has all 25 lead times. Gemeinden
-without a census record contribute no population weight; missing population
-is never treated as zero.
+the newest run in which every Gemeinde has all 25 lead times. The forecast
+runs on the newest geography version; its population weights are the
+Destatis update of 31 Dec 2025 (ADR 022). A Gemeinde without a population
+would contribute no population weight; missing population is never treated
+as zero.
 
 ## Indicator model
 
@@ -150,11 +155,14 @@ the database every minute and publishes each newest complete run once.
 
 ## Checks
 
-Seventeen asset checks compare the data with their sources and with
+Twenty asset checks compare the data with their sources and with
 themselves: the grid file and its cells; the raw VG250 and Zensus files
 against their checksums and counts; key coverage and hierarchy integrity on
 the hierarchy, source totals on the population, bridge coverage on the bridge,
-and completeness and plausibility on the published forecast; four on the BA
+and completeness and plausibility on the published forecast; three on the
+geography per reference date (every version against the Destatis lists of
+its dates, the Destatis population on the forecast geography, and a warning
+when the forecast lies past the verified range); four on the BA
 Gemeindedaten (structure, identities between columns, keys against the
 hierarchy, Gemeinde, Kreis and Land values against the BA's own totals); and
 four on the sector data (structure, identities within each Kreis, totals across
@@ -164,10 +172,11 @@ thresholds: [pipeline.md](pipeline.md#checks-and-thresholds).
 ## Map
 
 The publish job writes a static folder, `web/germany-dashboard/`: a PMTiles
-archive of Land, Kreis and Gemeinde outlines (built once per geography
-version), one `values.json` per run, one `employment.json` per BA vintage and
-one `sectors.json` per quarter, joined in the browser by regional key
-(ADR 016). The page is in German and has three themes: industry (share of
+archive of Land, Kreis and Gemeinde outlines per geography version a theme
+uses (built once per version), one `values.json` per run, one
+`employment.json` per BA vintage and one `sectors.json` per quarter, joined in
+the browser by regional key (ADR 016). Each JSON names its tiles; the page
+draws each theme on the boundaries of its own date (ADR 022). The page is in German and has three themes: industry (share of
 metal, electrical and steel per Kreis and Land, 0 to 40 %; the page opens with
 it), employment (jobs at place of work per employed resident on a fixed
 logarithmic scale) and temperature (24-hour maxima or minima on a fixed scale
@@ -200,6 +209,8 @@ like the forecast, keeps its own tables and roll-ups.
 - `static` can run again: the same VG250 file leaves the geography version
   unchanged, a different file is refused; population and the bridge are
   rebuilt.
+- A reference date outside every verified geography range is refused
+  (`GeographyNotVerified`), never loaded on a guessed geography.
 - The forecast views switch only to a run in which every Gemeinde has all 25
   lead hours; a newer incomplete run never displaces the previous complete
   one (check 5 warns about it). A partition whose model field has missing
