@@ -596,3 +596,123 @@ def test_sector_refresh_puts_each_quarter_on_its_geography(tmp_path) -> None:
     assert not any(version == old and quarter == q1999 for version, _, quarter in first)
     assert not any(version == new and quarter < q1999 for version, _, quarter in first)
     assert second[(old, "99003", q1998)] == (None, "not_reported", "source_not_meaningful")
+
+
+@pytest.mark.contract
+def test_year_on_year_pairs_cross_a_geography_change_only() -> None:
+    from src.database.indicators import year_on_year_version_pairs
+
+    versions = {
+        date(2025, 3, 31): "vg250-2025-12-31", date(2025, 6, 30): "vg250-2025-12-31",
+        date(2025, 12, 31): "vg250-2025-12-31", date(2026, 3, 31): "vg250-2026-01-01",
+        date(2026, 6, 30): "vg250-2026-01-01",
+    }
+    assert year_on_year_version_pairs(versions) == [("vg250-2025-12-31", "vg250-2026-01-01")]
+    assert year_on_year_version_pairs({date(2026, 3, 31): "vg250-2026-01-01"}) == []
+
+
+def _square(x0: int, size: int) -> str:
+    x1, y0, y1 = x0 + size, 3_200_000, 3_200_000 + size
+    return f"SRID=3035;MULTIPOLYGON((({x0} {y0},{x1} {y0},{x1} {y1},{x0} {y1},{x0} {y0})))"
+
+
+@pytest.mark.integration
+def test_year_on_year_change_is_withheld_where_a_kreis_changed_territory(tmp_path) -> None:
+    """ADR 022 WP8 on synthetic data, as Main-Kinzig and Hanau in 2026: the
+    newest quarter (fixture year 2099) lies on another version than the
+    quarter a year earlier. The official (Destatis) areas decide:
+    - 99001: cadastral area +0.3 km² (0.03 %), polygon +1 km² (a VG250
+      survey correction): same territory, keeps its previous-year value;
+    - 99002: cadastral area +1.01 km²: changed;
+    - 99003: new Kreis: changed.
+    Changed Kreise get 'territory_changed', no previous-year value, a note."""
+    from src.database.connection import database_connection
+    from src.database.load import copy_rows
+    from src.ingestion.ba_sectors import apply_sector_schema
+    from src.database.indicators import sector_row_indicators, upsert_sector_catalogue
+
+    old, new = "fixture-sec-2098", "fixture-sec-2099"
+    file_date = date(2099, 3, 31)
+    official_from, official_to = date(2098, 12, 31), date(2099, 3, 31)
+    labels = ["Mrz. 99", "Dez. 98", "Sep. 98", "Jun. 98", "Mrz. 98"]
+    quarters = [date(2098, 3, 31), date(2098, 6, 30), date(2098, 9, 30), date(2098, 12, 31), file_date]
+    reports = {
+        key: build_regionalreport(tmp_path / f"{key}.xlsx", key, KREIS_A,
+                                  berichtsmonat="31. März 2099", labels=labels,
+                                  older="x" if key == "99003" else None)
+        for key in ("99001", "99002", "99003")
+    }
+    # squares of about 1,000 km²
+    geometries = {
+        old: {"99001": _square(4_000_000, 31_623), "99002": _square(4_100_000, 31_623)},
+        new: {"99001": _square(4_000_000, 31_639), "99002": _square(4_100_000, 31_623),
+              "99003": _square(4_200_000, 10_000)},
+    }
+    destatis = {
+        official_from: {"99001": "1000.00", "99002": "1000.00"},
+        official_to: {"99001": "1000.30", "99002": "1001.01", "99003": "100.00"},
+    }
+
+    with database_connection(application_name="datlas_sector_test") as connection:
+        with connection.transaction(force_rollback=True):
+            apply_sector_schema(connection)
+            for version, kreise in geometries.items():
+                connection.execute(
+                    "INSERT INTO normalized.land VALUES (%s,'99','Fixland',%s,2e6,'f')",
+                    (version, _square(4_000_000, 300_000)),
+                )
+                for kreis, geometry in kreise.items():
+                    connection.execute(
+                        "INSERT INTO normalized.kreis VALUES (%s,%s,'99',%s,'Kreis',NULL,%s,1e6,'f')",
+                        (version, kreis, f"Kreis {kreis}", geometry),
+                    )
+            for day, areas in destatis.items():
+                for kreis, area in areas.items():
+                    connection.execute(
+                        """
+                        INSERT INTO raw.destatis_gv (territorial_date, sheet_row, record_type, level,
+                            region_key, ags, name, area_km2, population_date, source_path,
+                            source_sha256, source_url, publisher, license)
+                        VALUES (%s, 1, '60', 'gem', %s, %s, 'Fixgemeinde', %s, %s, 'f', 'f', 'f', 'f', 'f')
+                        """,
+                        (day, f"{kreis}0000000", f"{kreis}000", area, day),
+                    )
+            copy_rows(connection, schema="raw", table="ba_regionalreport",
+                      columns=REGIONALREPORT_COLUMNS,
+                      rows=(row for key, path in reports.items()
+                            for row in regionalreport_rows(path, key, file_date)))
+            upsert_sector_catalogue(connection)
+            connection.execute(
+                "SELECT * FROM normalized.refresh_ba_sectors(%s, %s, %s)",
+                (quarters, [old] * 4 + [new], sector_row_indicators()),
+            ).fetchall()
+            changed = [row[0] for row in connection.execute(
+                "SELECT kreis_key FROM normalized.refresh_kreis_continuity(%s, %s, %s, %s)",
+                (old, new, official_from, official_to),
+            )]
+            geometry_changed = connection.execute(
+                """
+                SELECT geometry_changed_m2 FROM normalized.kreis_continuity
+                WHERE version_from = %s AND version_to = %s AND kreis_key = '99001'
+                """,
+                (old, new),
+            ).fetchone()[0]
+            view = {
+                key: (previous, status, note, version)
+                for key, previous, status, note, version in connection.execute(
+                    """
+                    SELECT region_key, metal_electrical_steel_previous_year,
+                           metal_electrical_steel_previous_year_status, quality_note, geography_version
+                    FROM analytical.current_sectors WHERE level = 'krs'
+                    """
+                )
+            }
+
+    assert changed == ["99002", "99003"]
+    assert geometry_changed > 900_000  # the polygon moved; the territory did not
+    assert set(view) == {"99001", "99002", "99003"}
+    assert view["99001"] == (20.0, "value", None, new)
+    for key in ("99002", "99003"):
+        previous, status, note, version = view[key]
+        assert (previous, status, version) == (None, "territory_changed", new)
+        assert "Kreisgebiet" in note

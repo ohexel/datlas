@@ -181,7 +181,8 @@ FROM analytical.current_sectors
 ORDER BY level, region_key
 """
 SECTOR_STATUSES = frozenset(
-    {"value", "suppressed", "not_reported", "not_computable", "not_published_at_level"}
+    {"value", "suppressed", "not_reported", "not_computable", "not_published_at_level",
+     "territory_changed"}
 )
 
 KREIS_TYPE_QUERY = """

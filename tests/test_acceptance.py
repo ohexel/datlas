@@ -282,6 +282,23 @@ def test_regionalreport_counts_employees_at_place_of_work() -> None:
     assert different == 0
 
 
+def test_year_on_year_change_is_withheld_only_where_a_kreis_changed_territory() -> None:
+    # ADR 022: 31.03.2026 lies on vg250-2026-01-01, 31.03.2025 on
+    # vg250-2025-12-31. Between them only Hanau left Main-Kinzig.
+    withheld = _all(
+        """
+        SELECT region_key, metal_electrical_steel_previous_year
+        FROM analytical.current_sectors
+        WHERE metal_electrical_steel_previous_year_status = 'territory_changed'
+        ORDER BY 1
+        """
+    )
+    (kreis_date,) = _one("SELECT MAX(reference_date) FROM analytical.current_sectors WHERE level = 'krs'")
+    if kreis_date.year == 2026:
+        assert withheld == [("06415", None), ("06435", None)]
+    assert all(previous is None for _, previous in withheld)
+
+
 @EXPORT_PER_VERSION_PENDING
 def test_sector_export_is_complete() -> None:
     from src.export_germany_dashboard import collect_sectors

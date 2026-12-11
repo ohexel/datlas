@@ -498,6 +498,126 @@ CREATE TABLE IF NOT EXISTS normalized.indicator_quality_note (
 );
 
 -- ---------------------------------------------------------------------------
+-- Kreis continuity between two geography versions (ADR 022), judged on the
+-- official territory: the Destatis Gemeinde lists (raw.destatis_gv) of
+-- p_from_date (inside the range of p_from) and p_to_date (inside the range
+-- of p_to). A Kreis keeps its territory when both lists have it and its
+-- cadastral area (Σ of its Gemeinden) changes by less than p_max_km2
+-- (0.5 km²) and less than p_max_share (0.1 %). A Kreis in only one list
+-- has changed.
+-- geometry_changed_m2, the area of the symmetric difference of the two
+-- VG250 polygons, is kept for information only: two VG250 editions differ
+-- by survey corrections up to ~0.7 km² where the legal territory did not
+-- change (31.12.2025 vs 01.01.2026: Frankfurt, Landshut, Kassel, Havelland,
+-- Ostprignitz-Ruppin), so it cannot decide.
+-- Stored for the version pairs the sector refresh compares (current
+-- quarter vs the same quarter a year earlier).
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS normalized.kreis_continuity (
+    version_from text NOT NULL,
+    version_to text NOT NULL,
+    kreis_key text NOT NULL,
+    destatis_from_date date NOT NULL,
+    destatis_to_date date NOT NULL,
+    area_from_km2 double precision,
+    area_to_km2 double precision,
+    geometry_changed_m2 double precision,
+    same_territory boolean NOT NULL,
+    PRIMARY KEY (version_from, version_to, kreis_key),
+    CHECK (NOT same_territory OR (area_from_km2 IS NOT NULL AND area_to_km2 IS NOT NULL))
+);
+
+COMMENT ON TABLE normalized.kreis_continuity IS
+    'Kreis territory between two geography versions, from the Destatis '
+    'Gemeinde lists of one date in each version: same_territory when the '
+    'Kreis is in both and its cadastral area changes by less than 0.5 km² '
+    'and 0.1 %. Withholds year-on-year comparisons across a territorial '
+    'change. geometry_changed_m2 (VG250) is information only.';
+
+CREATE OR REPLACE FUNCTION normalized.kreis_continuity(
+    p_from text,
+    p_to text,
+    p_from_date date,
+    p_to_date date,
+    p_max_km2 double precision DEFAULT 0.5,
+    p_max_share double precision DEFAULT 0.001
+) RETURNS TABLE(
+    kreis_key text,
+    area_from_km2 double precision,
+    area_to_km2 double precision,
+    geometry_changed_m2 double precision,
+    same_territory boolean
+)
+    LANGUAGE sql STABLE
+    AS $$
+    WITH official AS (
+        SELECT d.territorial_date, left(d.region_key, 5) AS kreis_key,
+               SUM(d.area_km2::double precision) AS area_km2
+        FROM raw.destatis_gv AS d
+        WHERE d.level = 'gem' AND d.territorial_date IN (p_from_date, p_to_date)
+        GROUP BY 1, 2
+    ),
+    a AS (
+        SELECT k.kreis_key, k.geometry, o.area_km2
+        FROM normalized.kreis AS k
+        LEFT JOIN official AS o ON o.kreis_key = k.kreis_key AND o.territorial_date = p_from_date
+        WHERE k.geography_version = p_from
+    ),
+    b AS (
+        SELECT k.kreis_key, k.geometry, o.area_km2
+        FROM normalized.kreis AS k
+        LEFT JOIN official AS o ON o.kreis_key = k.kreis_key AND o.territorial_date = p_to_date
+        WHERE k.geography_version = p_to
+    )
+    SELECT COALESCE(a.kreis_key, b.kreis_key),
+           a.area_km2,
+           b.area_km2,
+           CASE WHEN a.kreis_key IS NULL OR b.kreis_key IS NULL THEN NULL
+                WHEN public.ST_OrderingEquals(a.geometry, b.geometry) THEN 0
+                ELSE public.ST_Area(public.ST_SymDifference(a.geometry, b.geometry)) END,
+           COALESCE(abs(b.area_km2 - a.area_km2) < p_max_km2
+                    AND abs(b.area_km2 - a.area_km2) < p_max_share * GREATEST(a.area_km2, b.area_km2),
+                    false)
+    FROM a FULL JOIN b ON b.kreis_key = a.kreis_key
+$$;
+
+CREATE OR REPLACE FUNCTION normalized.refresh_kreis_continuity(
+    p_from text,
+    p_to text,
+    p_from_date date,
+    p_to_date date
+) RETURNS TABLE(
+    kreis_key text,
+    area_from_km2 double precision,
+    area_to_km2 double precision
+)
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM normalized.kreis AS k WHERE k.geography_version = p_from)
+       OR NOT EXISTS (SELECT 1 FROM normalized.kreis AS k WHERE k.geography_version = p_to) THEN
+        RAISE EXCEPTION 'refresh_kreis_continuity: geography % or % not loaded', p_from, p_to;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM raw.destatis_gv AS d WHERE d.territorial_date = p_from_date)
+       OR NOT EXISTS (SELECT 1 FROM raw.destatis_gv AS d WHERE d.territorial_date = p_to_date) THEN
+        RAISE EXCEPTION 'refresh_kreis_continuity: no Destatis Gemeinde list for % or %',
+            p_from_date, p_to_date;
+    END IF;
+    DELETE FROM normalized.kreis_continuity AS c
+    WHERE c.version_from = p_from AND c.version_to = p_to;
+    INSERT INTO normalized.kreis_continuity
+    SELECT p_from, p_to, c.kreis_key, p_from_date, p_to_date,
+           c.area_from_km2, c.area_to_km2, c.geometry_changed_m2, c.same_territory
+    FROM normalized.kreis_continuity(p_from, p_to, p_from_date, p_to_date) AS c;
+    RETURN QUERY
+    SELECT c.kreis_key, c.area_from_km2, c.area_to_km2
+    FROM normalized.kreis_continuity AS c
+    WHERE c.version_from = p_from AND c.version_to = p_to AND NOT c.same_territory
+    ORDER BY 1;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- Serving: newest quarter of each source, per Kreis (Regionalreport), Land
 -- and Germany (WZ booklets). The four divisions exist only for Länder and
 -- Germany; for Kreise their status is 'not_published_at_level'.
@@ -513,6 +633,9 @@ CREATE TABLE IF NOT EXISTS normalized.indicator_quality_note (
 -- Every date is read on its own geography version (ADR 022; the refresh
 -- keeps one version per source and date); region names come from the
 -- version of the current date, which is the last column.
+-- Where the previous-year quarter of the Kreise lies on another version and
+-- a Kreis's territory changed (normalized.kreis_continuity), its previous-
+-- year value is withheld (status 'territory_changed') and a note says why.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE VIEW analytical.current_sectors AS
 WITH dates AS (
@@ -521,6 +644,15 @@ WITH dates AS (
         MAX(d.reference_date) FILTER (WHERE d.indicator_code = 'wz_total') AS land_date
     FROM normalized.indicator_value AS d
     WHERE d.indicator_code IN ('sector_total', 'wz_total')
+),
+kreis_versions AS (
+    SELECT
+        (SELECT MIN(d.geography_version) FROM normalized.indicator_value AS d
+         WHERE d.indicator_code = 'sector_total' AND d.reference_date = dates.kreis_date) AS current_version,
+        (SELECT MIN(d.geography_version) FROM normalized.indicator_value AS d
+         WHERE d.indicator_code = 'sector_total'
+           AND d.reference_date = (dates.kreis_date - interval '1 year')::date) AS previous_version
+    FROM dates
 ),
 items(indicator_code, item) AS (
     VALUES
@@ -633,6 +765,18 @@ wide AS (
     GROUP BY l.level, l.region_key
     -- a region of the previous year's geography only is not current
     HAVING bool_or(l.reference_date = l.current_date_)
+),
+flagged AS (
+    SELECT w.*,
+           (w.level = 'krs'
+            AND v.previous_version IS NOT NULL
+            AND v.previous_version <> v.current_version
+            AND NOT COALESCE(c.same_territory, false)) AS territory_changed
+    FROM wide AS w
+    CROSS JOIN kreis_versions AS v
+    LEFT JOIN normalized.kreis_continuity AS c
+      ON w.level = 'krs' AND c.kreis_key = w.region_key
+     AND c.version_from = v.previous_version AND c.version_to = v.current_version
 )
 SELECT
     w.level,
@@ -654,8 +798,11 @@ SELECT
               AND w.employees_total > 0 THEN 'value'
          WHEN w.employees_total = 0 THEN 'not_computable'
          ELSE 'not_reported' END AS metal_electrical_steel_share_status,
-    w.metal_electrical_steel_previous_year,
-    COALESCE(w.metal_electrical_steel_previous_year_status, 'not_reported') AS metal_electrical_steel_previous_year_status,
+    CASE WHEN NOT w.territory_changed THEN w.metal_electrical_steel_previous_year END
+        AS metal_electrical_steel_previous_year,
+    CASE WHEN w.territory_changed THEN 'territory_changed'
+         ELSE COALESCE(w.metal_electrical_steel_previous_year_status, 'not_reported')
+    END AS metal_electrical_steel_previous_year_status,
     w.intermediate_goods, COALESCE(w.intermediate_goods_status, 'not_reported') AS intermediate_goods_status,
     w.intermediate_goods_basis,
     w.consumer_goods, COALESCE(w.consumer_goods_status, 'not_reported') AS consumer_goods_status,
@@ -668,9 +815,12 @@ SELECT
     CASE WHEN w.level = 'krs' THEN 'not_published_at_level' ELSE COALESCE(w.chemicals_status, 'not_reported') END AS chemicals_status,
     w.steel,
     CASE WHEN w.level = 'krs' THEN 'not_published_at_level' ELSE COALESCE(w.steel_status, 'not_reported') END AS steel_status,
-    n.note_de AS quality_note,
+    NULLIF(concat_ws(' ', n.note_de,
+        CASE WHEN w.territory_changed THEN
+            'Das Kreisgebiet hat sich seit dem Vorjahresquartal geändert; '
+            'ein Vergleich mit dem Vorjahr ist deshalb nicht möglich.' END), '') AS quality_note,
     w.geography_version
-FROM wide AS w
+FROM flagged AS w
 LEFT JOIN normalized.kreis AS k
   ON w.level = 'krs' AND k.kreis_key = w.region_key
  AND k.geography_version = w.geography_version

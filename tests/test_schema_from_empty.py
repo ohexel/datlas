@@ -82,7 +82,7 @@ def test_schema_files_build_the_database_from_empty_twice() -> None:
         user=settings.user, password=settings.password, autocommit=True,
     )
     declared = _declared()
-    assert len(declared["relation"]) == 40 and len(declared["function"]) == 25
+    assert len(declared["relation"]) == 41 and len(declared["function"]) == 27
 
     with psycopg.connect(**admin) as connection:
         connection.execute(f'CREATE DATABASE "{scratch}" TEMPLATE template0')

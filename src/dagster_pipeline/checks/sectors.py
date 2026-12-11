@@ -271,6 +271,16 @@ def ba_sector_key_coverage() -> dg.AssetCheckResult:
                     "WHERE geography_version = %s",
                     (geography_for(day).version,),
                 ).fetchone()[0]
+        territory_changed = [
+            f"{key} {name}"
+            for key, name in connection.execute(
+                """
+                SELECT region_key, region_name FROM analytical.current_sectors
+                WHERE metal_electrical_steel_previous_year_status = 'territory_changed'
+                ORDER BY 1
+                """
+            )
+        ]
         names = connection.execute(
             """
             SELECT w.region_key, w.region_name, l.land_name
@@ -296,6 +306,7 @@ def ba_sector_key_coverage() -> dg.AssetCheckResult:
             "regions_per_level": counts,
             "expected_per_level": expected,
             "geography_versions": {level: list(v) for level, v in versions.items()},
+            "year_on_year_withheld_territory_changed": territory_changed,
             "without_total": [f"{r[0]} {r[1]} {r[2]}: {r[3]}" for r in rows[:MAX_LISTED]],
             "wz_region_names_differing_from_vg250": [f"{r[0]}: {r[1]} / {r[2]}" for r in names],
         },
@@ -303,7 +314,9 @@ def ba_sector_key_coverage() -> dg.AssetCheckResult:
             "Every Kreis and Land of the geography verified for the newest "
             "quarter (401 Kreise from 2026), and Germany, has a total for that "
             "quarter, all on that one geography. Land names in the WZ booklets "
-            "that differ from VG250 are listed for information."
+            "that differ from VG250 are listed for information, as are the "
+            "Kreise whose territory changed since the previous-year quarter "
+            "(no year-on-year comparison)."
         ),
     )
 
