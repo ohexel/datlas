@@ -8,46 +8,50 @@ from src.ingestion.static_sources import (
     acquire_zensus,
     extract_vg250_geopackage,
 )
-from src.ingestion.contract import VG250_CONTRACT, ZENSUS_CONTRACT
+from src.ingestion.contract import GEOGRAPHY_VERSIONS, ZENSUS_CONTRACT
 from src.ingestion.static_raw_load import load_vg250_raw, load_zensus_raw
 
 
 
 RAW_VG250_KEY = dg.AssetKey(["raw", "vg250"])
 RAW_ZENSUS2022_POPULATION_KEY = dg.AssetKey(["raw", "zensus2022_population"])
+# Defined in assets/destatis.py; the key lives here so normalized assets can
+# depend on it without a circular import.
+RAW_DESTATIS_GV_KEY = dg.AssetKey(["raw", "destatis_gv"])
 
 
 @dg.asset(
     key=RAW_VG250_KEY,
     group_name=STATIC_GROUP,
     description=(
-        "BKG VG250 (Stand 31.12.2022) Staat, Land, Kreis and Gemeinde "
-        "features as delivered, after checksum verification."
+        "BKG VG250 Staat, Land, Kreis and Gemeinde features as delivered, "
+        "after checksum verification: one vintage per geography version "
+        "(ADR 022)."
     ),
 )
 def raw_vg250(context: dg.AssetExecutionContext) -> None:
+    metadata: dict[str, object] = {}
+    load_seconds = 0.0
     with requests.Session() as session:
-        archive = acquire_vg250(session)
-    extract_vg250_geopackage(archive.path)
-    results = load_vg250_raw()
-
-    context.add_output_metadata(
-        {
-            "source_url": VG250_CONTRACT.source_url,
-            "vintage": VG250_CONTRACT.vintage.isoformat(),
-            "source_sha256": archive.sha256,
-            "downloaded": archive.downloaded,
-            **{
-                f"rows_{result.target_table.split('[')[1].rstrip(']')}": (
-                    result.row_count
-                )
-                for result in results
-            },
-            "load_duration_seconds": round(
-                sum(result.duration_seconds for result in results), 2
-            ),
-        }
-    )
+        for geography in GEOGRAPHY_VERSIONS:
+            contract = geography.vg250
+            archive = acquire_vg250(session, contract)
+            extract_vg250_geopackage(archive.path, contract)
+            results = load_vg250_raw(contract)
+            metadata[geography.version] = {
+                "source_url": contract.source_url,
+                "source_sha256": archive.sha256,
+                "downloaded": archive.downloaded,
+                **{
+                    f"rows_{result.target_table.split(':')[1].rstrip(']')}": (
+                        result.row_count
+                    )
+                    for result in results
+                },
+            }
+            load_seconds += sum(result.duration_seconds for result in results)
+    metadata["load_duration_seconds"] = round(load_seconds, 2)
+    context.add_output_metadata(metadata)
 
 
 @dg.asset(

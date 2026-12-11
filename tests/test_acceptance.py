@@ -8,15 +8,15 @@ only; writes nothing.
 import pytest
 
 from src.database.connection import database_connection
-from src.ingestion.contract import GEOGRAPHY_VERSION, VG250_CONTRACT
+from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION, VG250_2022_12_31
 
 
 pytestmark = pytest.mark.acceptance
 
 LEAD_TIMES = 25
-LAENDER = VG250_CONTRACT.feature_counts["lan"][1]
-KREISE = VG250_CONTRACT.feature_counts["krs"][1]
-GEMEINDEN = VG250_CONTRACT.feature_counts["gem"][1]
+LAENDER = VG250_2022_12_31.feature_counts["lan"][1]
+KREISE = VG250_2022_12_31.feature_counts["krs"][1]
+GEMEINDEN = VG250_2022_12_31.feature_counts["gem"][1]
 # Roll-up identities: floating-point summation order only.
 ROLLUP_TOLERANCE_C = 1e-9
 
@@ -31,8 +31,23 @@ def _all(sql: str, params: tuple | dict = ()) -> list[tuple]:
         return connection.execute(sql, params).fetchall()
 
 
+def _regions_on(day, table: str) -> int:
+    """Number of Kreise or Länder of the geography verified for a date (ADR 022)."""
+    from src.ingestion.contract import geography_for
+
+    return geography_for(day).vg250.feature_counts[{"kreis": "krs", "land": "lan"}[table]][1]
+
+
+# Until WP9 of ADR 022, the export still draws every theme on the 2022 tiles
+# and refuses data on another geography.
+EXPORT_PER_VERSION_PENDING = pytest.mark.xfail(
+    reason="ADR 022 WP9: export and tiles per geography version", strict=True
+)
+
+
 def test_all_checks_pass_on_installed_data() -> None:
     from src.dagster_pipeline.checks.database_spatial import SPATIAL_CHECKS
+    from src.dagster_pipeline.checks.destatis import DESTATIS_CHECKS
     from src.dagster_pipeline.checks.employment import EMPLOYMENT_CHECKS
     from src.dagster_pipeline.checks.forecast import FORECAST_CHECKS
     from src.dagster_pipeline.checks.normalized import NORMALIZED_CHECKS
@@ -44,6 +59,7 @@ def test_all_checks_pass_on_installed_data() -> None:
         *SPATIAL_CHECKS,
         *RAW_CHECKS,
         *NORMALIZED_CHECKS,
+        *DESTATIS_CHECKS,
         *FORECAST_CHECKS,
         *EMPLOYMENT_CHECKS,
         *SECTOR_CHECKS,
@@ -119,7 +135,7 @@ def test_map_values_export_is_complete_for_the_current_run() -> None:
             "SELECT run_time_utc FROM analytical.current_run"
         ).fetchone()[0]
     assert values["run_time_utc"] == current.strftime("%Y-%m-%dT%H:%MZ")
-    assert values["tiles"] == f"{GEOGRAPHY_VERSION}.pmtiles"
+    assert values["tiles"] == f"{CENSUS_GEOGRAPHY_VERSION}.pmtiles"
     assert len(values["valid_times_berlin"]) == LEAD_TIMES
     assert (len(values["lan"]), len(values["krs"]), len(values["gem"])) == (
         LAENDER, KREISE, GEMEINDEN,
@@ -159,15 +175,29 @@ def test_employment_view_covers_every_region_with_an_explicit_status() -> None:
     reference_date = _one(
         "SELECT DISTINCT reference_date FROM analytical.current_employment"
     )[0]
+    from src.ingestion.contract import geography_for
+
     known = BA_GEMEINDEDATEN_CONTRACT.vintage(reference_date)
-    assert sum(c for (level, _), c in rows.items() if level == "gem") == GEMEINDEN
-    assert rows[("krs", "value")] == KREISE
-    assert rows[("lan", "value")] == LAENDER
+    geography = geography_for(reference_date)
+    versions = {row[0] for row in _all("SELECT DISTINCT geography_version FROM analytical.current_employment")}
+    assert versions == {geography.version}
+    counts = geography.vg250.feature_counts
+    assert sum(c for (level, _), c in rows.items() if level == "gem") == counts["gem"][1]
+    assert rows[("krs", "value")] == counts["krs"][1]
+    assert rows[("lan", "value")] == counts["lan"][1]
     assert rows[("sta", "value")] == 1
     if known is not None:
-        # Not reported: the unincorporated areas without employees (204) and
-        # the Gemeinden merged after the geography version.
-        assert rows[("gem", "not_reported")] == 204 + len(known.geography_without_source)
+        # Not reported: unincorporated areas (no employees) and the
+        # contract's exceptions for this vintage, nothing else.
+        reasons = dict(_all(
+            """
+            SELECT not_reported_reason, COUNT(*) FROM analytical.current_employment
+            WHERE level = 'gem' AND jobs_ratio_status = 'not_reported' GROUP BY 1
+            """
+        ))
+        assert set(reasons) <= {"no_source_record_unincorporated", "no_source_record"}
+        assert reasons.get("no_source_record", 0) == len(known.geography_without_source)
+        assert rows[("gem", "not_reported")] == sum(reasons.values())
     # The ratio is exactly the quotient of the two published values.
     mismatches = _one(
         """
@@ -179,6 +209,7 @@ def test_employment_view_covers_every_region_with_an_explicit_status() -> None:
     assert mismatches == 0
 
 
+@EXPORT_PER_VERSION_PENDING
 def test_employment_export_is_complete() -> None:
     from src.export_germany_dashboard import collect_employment
 
@@ -199,6 +230,8 @@ def test_employment_export_is_complete() -> None:
 # Third theme: sectors, after python -m src.run_sectors
 # ---------------------------------------------------------------------------
 def test_sector_view_covers_every_kreis_and_land_with_an_explicit_status() -> None:
+    (kreis_date,) = _one("SELECT MAX(reference_date) FROM analytical.current_sectors WHERE level = 'krs'")
+    (land_date,) = _one("SELECT MAX(reference_date) FROM analytical.current_sectors WHERE level = 'lan'")
     rows = dict(
         ((level, status), count)
         for level, status, count in _all(
@@ -208,7 +241,11 @@ def test_sector_view_covers_every_kreis_and_land_with_an_explicit_status() -> No
             """
         )
     )
-    assert rows == {("krs", "value"): KREISE, ("lan", "value"): LAENDER, ("sta", "value"): 1}
+    assert rows == {
+        ("krs", "value"): _regions_on(kreis_date, "kreis"),
+        ("lan", "value"): _regions_on(land_date, "land"),
+        ("sta", "value"): 1,
+    }
     # Land groups are own calculations with a stated basis; Kreis groups are
     # published as they are.
     bases = {
@@ -244,22 +281,40 @@ def test_sector_view_covers_every_kreis_and_land_with_an_explicit_status() -> No
 def test_regionalreport_counts_employees_at_place_of_work() -> None:
     # Where both BA products have the same date (30 June), the Kreis totals of
     # the Regionalreport equal the Gemeindedaten's employees at place of work.
-    compared, different = _one(
+    # Each source keeps one geography version per date (ADR 022).
+    day, compared, different = _one(
         """
-        SELECT COUNT(*), COUNT(*) FILTER (WHERE r.value <> g.value)
+        SELECT MIN(r.reference_date), COUNT(*), COUNT(*) FILTER (WHERE r.value <> g.value)
         FROM normalized.indicator_value AS r
         JOIN normalized.indicator_value AS g
           ON g.level = 'krs' AND g.region_key = r.region_key
          AND g.reference_date = r.reference_date
-         AND g.geography_version = r.geography_version
          AND g.indicator_code = 'employees_workplace' AND g.value_status = 'value'
         WHERE r.level = 'krs' AND r.indicator_code = 'sector_total' AND r.value_status = 'value'
         """
     )
-    assert compared == KREISE
+    assert compared == _regions_on(day, "kreis")
     assert different == 0
 
 
+def test_year_on_year_change_is_withheld_only_where_a_kreis_changed_territory() -> None:
+    # ADR 022: 31.03.2026 lies on vg250-2026-01-01, 31.03.2025 on
+    # vg250-2025-12-31. Between them only Hanau left Main-Kinzig.
+    withheld = _all(
+        """
+        SELECT region_key, metal_electrical_steel_previous_year
+        FROM analytical.current_sectors
+        WHERE metal_electrical_steel_previous_year_status = 'territory_changed'
+        ORDER BY 1
+        """
+    )
+    (kreis_date,) = _one("SELECT MAX(reference_date) FROM analytical.current_sectors WHERE level = 'krs'")
+    if kreis_date.year == 2026:
+        assert withheld == [("06415", None), ("06435", None)]
+    assert all(previous is None for _, previous in withheld)
+
+
+@EXPORT_PER_VERSION_PENDING
 def test_sector_export_is_complete() -> None:
     from src.export_germany_dashboard import collect_sectors
 

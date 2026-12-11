@@ -6,7 +6,8 @@ Usage:
     uv run --env-file .env python -m src.ingestion.ba_sectors --file-date 2026-03-31
 
 Both products are quarterly xlsx downloads without login. The Regionalreport
-is one file per Kreis, so a quarter means 400 requests: they are sent one
+is one file per Kreis of the geography verified for the file date (ADR 022:
+401 Kreise from 1 Jan 2026), so a quarter means about 400 requests: they are sent one
 after another with a pause, retried with backoff on 429/5xx, and never
 repeated for a file already on disk. Every file is checked against the
 structural contract before it is kept; one bad file stops the run.
@@ -36,6 +37,7 @@ from src.ingestion.contract import (
     BA_WZ_HEFT_CONTRACT,
     BaRegionalreportContract,
     BaWzHeftContract,
+    geography_for,
 )
 from src.ingestion.static_raw_load import RawLoadResult
 
@@ -255,7 +257,9 @@ def _value(cell: object, where: str) -> str:
     if isinstance(cell, float) and cell.is_integer() and cell >= 0:
         return str(int(cell))
     text = _collapse(cell)
-    if text == "*" or VALUE_PATTERN.match(text):
+    # '*': suppressed by the BA; 'x': "Nachweis ist nicht sinnvoll", e.g. the
+    # quarters before a Kreis existed (Hanau 06415 before 2026).
+    if text in ("*", "x") or VALUE_PATTERN.match(text):
         return text
     raise BaSectorContractError(f"{where}: unexpected value {cell!r}")
 
@@ -597,15 +601,21 @@ def wz_rows(
         )
 
 
+def file_kreis_keys(connection: Connection, file_date: date) -> list[str]:
+    """The Kreise the BA publishes a file for: those of the geography
+    verified for the file date (the BA reports on the territory of its
+    reporting date). Raises GeographyNotVerified for an unverified date."""
+    return kreis_keys(connection, geography_for(file_date).version)
+
+
 def load_regionalreport_raw(
     file_date: date,
-    geography_version: str,
     project_root: Path = Path("."),
 ) -> RawLoadResult:
     """Load the Kreis files of one quarter into raw (replacing that quarter)."""
     with database_connection(application_name="datlas_sector_load") as connection:
         apply_sector_schema(connection)
-        keys = kreis_keys(connection, geography_version)
+        keys = file_kreis_keys(connection, file_date)
         connection.execute("DELETE FROM raw.ba_regionalreport WHERE file_date = %s", (file_date,))
         loaded = copy_rows(
             connection, schema="raw", table="ba_regionalreport",
@@ -642,8 +652,6 @@ def load_wz_heft_raw(file_date: date, project_root: Path = Path(".")) -> RawLoad
 
 
 def main(argv: list[str] | None = None) -> int:
-    from src.ingestion.contract import GEOGRAPHY_VERSION
-
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--file-date", type=date.fromisoformat, required=True)
     parser.add_argument("--pause-seconds", type=float, default=3.0)
@@ -651,7 +659,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     with database_connection(application_name="datlas_sector_keys") as connection:
-        keys = kreis_keys(connection, GEOGRAPHY_VERSION)
+        keys = file_kreis_keys(connection, args.file_date)
     started = time.monotonic()
     with requests.Session() as session:
         client = PoliteClient(session, pause_seconds=args.pause_seconds)

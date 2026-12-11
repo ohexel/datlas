@@ -12,6 +12,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 import openpyxl
+import psycopg
 import pytest
 
 from src.ingestion.ba_gemeindedaten import (
@@ -256,6 +257,17 @@ def test_refresh_serves_published_values_with_explicit_status(tmp_path) -> None:
                 columns=RAW_COLUMNS,
                 rows=raw_rows(content, path=path, sha256="fixture", contract=CONTRACT),
             )
+            # A copy of the date under another version (ADR 022): the
+            # unique index refuses a second one, the refresh replaces it.
+            stale = (
+                "INSERT INTO normalized.indicator_value (geography_version, level, region_key, "
+                "indicator_code, reference_date, value, value_status) "
+                "VALUES (%s, 'krs', '99001', 'employees_residence', %s, 1, 'value')"
+            )
+            connection.execute(stale, ("fixture-ba-old", REFERENCE_DATE))
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                with connection.transaction():
+                    connection.execute(stale, (FIXTURE, REFERENCE_DATE))
             summary = dict(
                 ((level, status), count)
                 for level, status, count in connection.execute(
@@ -263,6 +275,11 @@ def test_refresh_serves_published_values_with_explicit_status(tmp_path) -> None:
                     (REFERENCE_DATE, FIXTURE),
                 )
             )
+            other_versions = connection.execute(
+                "SELECT COUNT(*) FROM normalized.indicator_value "
+                "WHERE reference_date = %s AND geography_version <> %s",
+                (REFERENCE_DATE, FIXTURE),
+            ).fetchone()[0]
             values = {
                 (level, key, code): (value, status, reason, source_key)
                 for level, key, code, value, status, reason, source_key in connection.execute(
@@ -298,6 +315,7 @@ def test_refresh_serves_published_values_with_explicit_status(tmp_path) -> None:
     # Every region of the hierarchy has a row per indicator: 5 Gemeinden,
     # 2 Kreise, 1 Land and Germany, 13 indicators each.
     assert sum(summary.values()) == 9 * 13
+    assert other_versions == 0
     assert summary[("gem", "not_reported")] == 2 * 13
     workplace = {key: values[(level, key, "employees_workplace")]
                  for level, key, _ in values if _ == "employees_workplace"}

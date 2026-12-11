@@ -6,7 +6,11 @@ from pathlib import Path
 from psycopg import Connection
 
 from src.database.connection import database_connection
-from src.ingestion.contract import GEOGRAPHY_VERSION, VG250_CONTRACT, ZENSUS_CONTRACT
+from src.ingestion.contract import (
+    CENSUS_GEOGRAPHY_VERSION,
+    ZENSUS_CONTRACT,
+    geography_version as geography,
+)
 from src.ingestion.static_raw_load import apply_raw_schema
 
 
@@ -43,14 +47,14 @@ class PopulationSummary:
     published_row_count: int
 
 
-def refresh_hierarchy(
-    geography_version: str = GEOGRAPHY_VERSION,
-) -> HierarchySummary:
+def refresh_hierarchy(geography_version: str) -> HierarchySummary:
+    """Build one geography version from its VG250 vintage in raw.vg250."""
+    sha256 = geography(geography_version).vg250.archive_sha256
     with database_connection(application_name="datlas_hierarchy") as connection:
         apply_normalized_schema(connection)
         row = connection.execute(
             "SELECT * FROM normalized.refresh_hierarchy(%s, %s)",
-            (VG250_CONTRACT.archive_sha256, geography_version),
+            (sha256, geography_version),
         ).fetchone()
     if row is None:
         raise RuntimeError("refresh_hierarchy returned no summary")
@@ -58,8 +62,9 @@ def refresh_hierarchy(
 
 
 def refresh_population(
-    geography_version: str = GEOGRAPHY_VERSION,
+    geography_version: str = CENSUS_GEOGRAPHY_VERSION,
 ) -> PopulationSummary:
+    """Zensus 2022 population on the geography of its own Gebietsstand."""
     with database_connection(application_name="datlas_population") as connection:
         apply_normalized_schema(connection)
         row = connection.execute(

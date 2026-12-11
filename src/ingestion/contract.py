@@ -12,9 +12,6 @@ from pathlib import Path
 
 GERMANY_RAW_ROOT = Path("data/raw/germany")
 
-# Version tag of the normalized Germany geography (VG250 vintage).
-GEOGRAPHY_VERSION = "vg250-2022-12-31"
-
 
 @dataclass(frozen=True)
 class Vg250Contract:
@@ -36,33 +33,272 @@ class Vg250Contract:
         return {level: f"vg250_{level}" for level in self.feature_counts}
 
 
-VG250_CONTRACT = Vg250Contract(
-    vintage=date(2022, 12, 31),
-    source_url=(
-        "https://daten.gdz.bkg.bund.de/produkte/vg/"
-        "vg250_ebenen_1231/2022/vg250_12-31.utm32s.gpkg.ebenen.zip"
+VG250_PUBLISHER = "Bundesamt für Kartographie und Geodäsie (BKG)"
+# Source note prescribed by the BKG terms of use delivered with the 2025 and
+# 2026 vintages ("© BKG (Jahr des letzten Datenbezugs) dl-de/by-2-0,
+# Datenquellen: ..."), with the change note; data retrieved in 2026.
+VG250_ATTRIBUTION_2026 = (
+    "© BKG 2026 (Daten verändert), dl-de/by-2-0, Datenquellen: "
+    "https://sgx.geodatenzentrum.de/web_public/gdz/datenquellen/datenquellen_vg_nuts.pdf"
+)
+
+
+def _vg250(
+    vintage: date, archive_size_bytes: int, archive_sha256: str,
+    geopackage_member: str, attribution: str,
+    feature_counts: dict[str, tuple[int, int]],
+) -> Vg250Contract:
+    """BKG VG250, layers per level (ebenen), UTM32s GeoPackage, of one vintage:
+    BKG publishes one per 01.01. and one per 31.12. of every year."""
+    stamp = "01-01" if (vintage.month, vintage.day) == (1, 1) else "12-31"
+    folder = "vg250_ebenen_0101" if stamp == "01-01" else "vg250_ebenen_1231"
+    file_name = f"vg250_{stamp}.utm32s.gpkg.ebenen.zip"
+    return Vg250Contract(
+        vintage=vintage,
+        source_url=(
+            f"https://daten.gdz.bkg.bund.de/produkte/vg/{folder}/{vintage.year}/{file_name}"
+        ),
+        archive_path=GERMANY_RAW_ROOT / "vg250" / vintage.isoformat() / file_name,
+        archive_size_bytes=archive_size_bytes,
+        archive_sha256=archive_sha256,
+        geopackage_member=geopackage_member,
+        source_crs_epsg=25832,
+        publisher=VG250_PUBLISHER,
+        license="dl-de/by-2-0",
+        attribution=attribution,
+        feature_counts=feature_counts,
+    )
+
+
+VG250_2022_12_31 = _vg250(
+    date(2022, 12, 31), 72_214_199,
+    "4a4d9590cac21028c3f120172d1ab3b026ac0a8b202d0f168e1304383ae44e59",
+    "vg250_12-31.utm32s.gpkg.ebenen/vg250_ebenen_1231/DE_VG250.gpkg",
+    "© GeoBasis-DE / BKG 2022 (Daten verändert)",
+    {"sta": (11, 1), "lan": (35, 16), "krs": (430, 400), "gem": (11_119, 10_990)},
+)
+VG250_2025_12_31 = _vg250(
+    date(2025, 12, 31), 70_627_276,
+    "df71d6a7ec0a0ca38e0559d9a90523a81c7948c74e7c7c3ddeab79041d1046f5",
+    "vg250_ebenen_1231/DE_VG250.gpkg",
+    VG250_ATTRIBUTION_2026,
+    {"sta": (11, 1), "lan": (34, 16), "krs": (433, 400), "gem": (11_103, 10_949)},
+)
+VG250_2026_01_01 = _vg250(
+    date(2026, 1, 1), 70_630_747,
+    "6b096eb4862b4eafda9294e425fb5a6d0e7773eb5815a4d4edc78b639ec2728f",
+    "vg250_ebenen_0101/DE_VG250.gpkg",
+    VG250_ATTRIBUTION_2026,
+    {"sta": (11, 1), "lan": (34, 16), "krs": (434, 401), "gem": (11_094, 10_939)},
+)
+
+
+@dataclass(frozen=True)
+class GeographyVersion:
+    """One normalized geography: a VG250 vintage and the reference dates for
+    which it was verified to give the territory (Gebietsstand) of the data.
+
+    A value is stored under the version whose verified range holds its
+    reference date (ADR 022). A range is extended only after the Destatis
+    Gemeinde list of the new date matches the version (check
+    geography_matches_destatis).
+    """
+
+    version: str
+    vg250: Vg250Contract
+    verified_from: date
+    verified_to: date
+    evidence: str
+
+    def covers(self, reference_date: date) -> bool:
+        return self.verified_from <= reference_date <= self.verified_to
+
+
+class GeographyNotVerified(LookupError):
+    """No geography version is verified for a reference date."""
+
+
+GEOGRAPHY_VERSIONS: tuple[GeographyVersion, ...] = (
+    GeographyVersion(
+        version="vg250-2022-12-31",
+        vg250=VG250_2022_12_31,
+        verified_from=date(2022, 5, 15),
+        verified_to=date(2022, 5, 15),
+        evidence=(
+            "Zensus 2022 (Gebietsstand 15.05.2022): all 10,786 Gemeinde keys "
+            "match; VG-Hist: no Kreis change between 15.05. and 31.12.2022."
+        ),
     ),
-    archive_path=(
-        GERMANY_RAW_ROOT
-        / "vg250/2022-12-31/vg250_12-31.utm32s.gpkg.ebenen.zip"
+    GeographyVersion(
+        version="vg250-2025-12-31",
+        vg250=VG250_2025_12_31,
+        verified_from=date(2025, 1, 1),
+        verified_to=date(2025, 12, 31),
+        evidence=(
+            "VG250 01.01.2025 and 31.12.2025: identical Gemeinde keys and Kreis "
+            "areas (Schwaförden/Sudwalde exchange 0.51 km² inside 03251); "
+            "Destatis Gemeinde list 31.12.2025: identical keys; BA "
+            "Gemeindedaten 30.06.2025: 10,752 of 10,752 keys match."
+        ),
     ),
-    archive_size_bytes=72_214_199,
-    archive_sha256=(
-        "4a4d9590cac21028c3f120172d1ab3b026ac0a8b202d0f168e1304383ae44e59"
+    GeographyVersion(
+        version="vg250-2026-01-01",
+        vg250=VG250_2026_01_01,
+        verified_from=date(2026, 1, 1),
+        verified_to=date(2026, 9, 30),
+        evidence=(
+            "Destatis Gemeinde lists 31.03., 30.06. and 30.09.2026: identical "
+            "keys, no Kreis area change above 0.5 km²; 401 Kreise (Hanau "
+            "06415 kreisfrei since 01.01.2026)."
+        ),
     ),
-    geopackage_member=(
-        "vg250_12-31.utm32s.gpkg.ebenen/vg250_ebenen_1231/DE_VG250.gpkg"
+)
+
+# Zensus 2022 is kept on the geography of its own Gebietsstand: the source
+# of checks 1-4 (ADR 017), not shown on the map.
+CENSUS_GEOGRAPHY_VERSION = "vg250-2022-12-31"
+# The forecast is about today: the newest geography (ADR 022).
+FORECAST_GEOGRAPHY_VERSION = "vg250-2026-01-01"
+
+
+def geography_version(version: str) -> GeographyVersion:
+    for candidate in GEOGRAPHY_VERSIONS:
+        if candidate.version == version:
+            return candidate
+    raise KeyError(f"unknown geography version {version!r}")
+
+
+def geography_for(reference_date: date) -> GeographyVersion:
+    """The geography verified for a reference date; refuses unverified dates
+    instead of falling back to another territory."""
+    matches = [g for g in GEOGRAPHY_VERSIONS if g.covers(reference_date)]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise GeographyNotVerified(
+            f"{reference_date}: several geography versions claim it: "
+            f"{[g.version for g in matches]}"
+        )
+    raise GeographyNotVerified(
+        f"No geography version is verified for {reference_date}. Load the "
+        "Destatis Gemeinde list of that date; if it matches the newest VG250 "
+        "version (check geography_matches_destatis), extend that version's "
+        "verified range in src/ingestion/contract.py, otherwise add the next "
+        "VG250 vintage (docs/runbook.md, 'A new territorial status')."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Destatis Gemeindeverzeichnis, quarterly extract: the official list of
+# Gemeinden and Kreise on a quarter-end, with cadastral area and population
+# (ADR 022). Verifies each geography version and gives the population of the
+# forecast geography.
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class DestatisGvQuarter:
+    territorial_date: date
+    sha256: str
+    size_bytes: int
+    # Reference date of the area and population columns (a year-end).
+    population_date: date
+
+
+@dataclass(frozen=True)
+class DestatisGvContract:
+    title: str
+    publisher: str
+    terms: str
+    attribution: str
+    # Destatis keeps only the current file per quarter of the year online
+    # (q = 1..4); older quarters exist only as the copies archived here.
+    url_template: str
+    sheet_prefix: str
+    header_fragments: tuple[str, ...]
+    first_data_row: int
+    # Delivered Gemeinde rows that have no VG250 geometry (shared
+    # German-Luxembourg territory, coastal waters): 12-digit ARS -> name.
+    keys_without_geometry: dict[str, str]
+    # Plausibility floor: a file with fewer units is truncated or a different product.
+    min_kreise: int
+    min_gemeinden: int
+    # Kreis area may change by at most this many km² between two quarters of
+    # one geography version (cadastral corrections); more means the Kreis
+    # territory changed.
+    max_kreis_area_change_km2: float
+    quarters: tuple[DestatisGvQuarter, ...]
+
+    def url(self, territorial_date: date) -> str:
+        return self.url_template.format(quarter=(territorial_date.month - 1) // 3 + 1)
+
+    def path(self, territorial_date: date) -> Path:
+        return (
+            GERMANY_RAW_ROOT / "destatis_gv" / territorial_date.isoformat()
+            / f"gv-{territorial_date.isoformat()}.xlsx"
+        )
+
+    def quarter(self, territorial_date: date) -> DestatisGvQuarter | None:
+        for quarter in self.quarters:
+            if quarter.territorial_date == territorial_date:
+                return quarter
+        return None
+
+
+DESTATIS_GV_CONTRACT = DestatisGvContract(
+    title=(
+        "Gemeindeverzeichnis: Alle politisch selbständigen Gemeinden mit "
+        "ausgewählten Merkmalen (Quartalsausgabe)"
     ),
-    source_crs_epsg=25832,
-    publisher="Bundesamt für Kartographie und Geodäsie (BKG)",
-    license="dl-de/by-2-0",
-    attribution="© GeoBasis-DE / BKG 2022 (Daten verändert)",
-    feature_counts={
-        "sta": (11, 1),
-        "lan": (35, 16),
-        "krs": (430, 400),
-        "gem": (11_119, 10_990),
+    publisher="Statistisches Bundesamt (Destatis)",
+    terms=(
+        "© Statistisches Bundesamt (Destatis); Vervielfältigung und Verbreitung, "
+        "auch auszugsweise, mit Quellenangabe gestattet."
+    ),
+    attribution=(
+        "Gemeindeverzeichnis-Informationssystem GV-ISys, © Statistisches "
+        "Bundesamt (Destatis), 2026"
+    ),
+    url_template=(
+        "https://www.destatis.de/DE/Themen/Laender-Regionen/Regionales/"
+        "Gemeindeverzeichnis/Administrativ/Archiv/GVAuszugQ/"
+        "AuszugGV{quarter}QAktuell.xlsx?__blob=publicationFile"
+    ),
+    sheet_prefix="Onlineprodukt_Gemeinden",
+    header_fragments=(
+        "Satzart", "Textkennzeichen", "Amtlicher Regionalschlüssel (ARS)",
+        "Gemeindename", "Fläche km2", "Bevölkerung auf Grundlage des Zensus 2022",
+    ),
+    first_data_row=7,
+    keys_without_geometry={
+        "070009999999": "Gemeinsames deutsch-luxemburgisches Hoheitsgebiet",
+        "100429999999": "Deutsch-luxemburgisches Hoheitsgebiet",
+        "130009999998": "gemeindefreies Gebiet M-V",
+        "130009999999": "Küstengewässer einschl. Anteil am Festlandsockel",
     },
+    min_kreise=400,
+    min_gemeinden=10_000,
+    max_kreis_area_change_km2=0.5,
+    quarters=(
+        DestatisGvQuarter(
+            date(2025, 12, 31),
+            "9409b968fdfc58c6e57237db556b48ccd31c845308ba046e0471e3fde149935e",
+            1_871_216, date(2024, 12, 31),
+        ),
+        DestatisGvQuarter(
+            date(2026, 3, 31),
+            "f927c3085f81ce3a6e395291f669b3e7836de8055483b7db737789b48f268fa5",
+            1_869_325, date(2024, 12, 31),
+        ),
+        DestatisGvQuarter(
+            date(2026, 6, 30),
+            "92e51ee097b1fea2f76a1c383c02d01ffa889975647d640b61c39845a1067174",
+            1_868_818, date(2024, 12, 31),
+        ),
+        DestatisGvQuarter(
+            date(2026, 9, 30),
+            "45e979afe2e4354758e52f7b5b0c2a8167dd9db4a13585cec6acf17211f3b5f3",
+            1_872_608, date(2025, 12, 31),
+        ),
+    ),
 )
 
 
@@ -123,9 +359,10 @@ class BaVintage:
     gemeinde_rows: int
     kreis_rows: int
     regierungsbezirk_rows: int
-    # BA keys (territorial status of the reference date) without a VG250 match
+    # Both on the geography verified for the reference date (ADR 022):
+    # BA Gemeinde keys without a Gemeinde of that geography
     gemeinden_without_geography: frozenset[str]
-    # incorporated VG250 Gemeinden absent from the BA file (merged after 2022)
+    # incorporated Gemeinden of that geography without a BA row
     geography_without_source: frozenset[str]
 
 
@@ -260,21 +497,12 @@ BA_GEMEINDEDATEN_CONTRACT = BaGemeindedatenContract(
             gemeinde_rows=10_752,
             kreis_rows=294,
             regierungsbezirk_rows=20,
-            gemeinden_without_geography=frozenset(
-                {"07232503", "14522275", "16061119", "16076094"}
-            ),
-            geography_without_source=frozenset(
-                {
-                    "01059101", "01059141", "06635005", "07232004", "07232089",
-                    "07232096", "13071017", "13071114", "14522450", "14522620",
-                    "16061007", "16061028", "16061039", "16061049", "16061065",
-                    "16061067", "16061068", "16061077", "16061084", "16061091",
-                    "16061096", "16061097", "16061111", "16063028", "16063037",
-                    "16064014", "16064055", "16064058", "16064072", "16064073",
-                    "16066073", "16067036", "16068043", "16071077", "16076004",
-                    "16076026", "16076038", "16076084",
-                }
-            ),
+            # On vg250-2025-12-31, the geography of 30.06.2025 (ADR 022), every
+            # BA key has a Gemeinde. The one Gemeinde without a BA row is
+            # Ammeldingen an der Our (07232004, 18 residents in Zensus 2022;
+            # not Ammeldingen bei Neuerburg, 07232005). Check the next vintage.
+            gemeinden_without_geography=frozenset(),
+            geography_without_source=frozenset({"07232004"}),
         ),
     ),
 )
@@ -296,7 +524,8 @@ class BaRegionalreportContract:
     # the indicator code each row feeds (None: kept in raw, used by checks).
     sector_rows: tuple[tuple[str, str | None, str], ...]
     quarters_per_file: int
-    # Kreis keys are those of the hierarchy (400 for VG250 2022).
+    # Kreis keys are those of the geography verified for the file date
+    # (ADR 022): 400 in 2025, 401 from 2026.
     probe_kreis_key: str
 
     def url(self, kreis_key: str, file_date: date) -> str:
@@ -416,34 +645,13 @@ class SectorSourceDiscrepancy:
     note_de: str
 
 
-# Observed on 14 Nov 2026 in the files for 31 Mar 2026: Main-Kinzig-Kreis
-# falls from 142,459 to 93,730 employees (-34 %), and the Kreise of Hessen fall
-# 47,649 short of the Land. First taken for an error in the BA's figures; the
-# cause (found 29 Nov 2026) is a boundary change: Hanau left the Kreis on
-# 1 Jan 2026 as kreisfreie Stadt 06415 (Gemeinde 06435014 -> 06415000;
-# Destatis Gebietsänderungen 2026, 06/2026/0013-R). The BA reports each quarter
-# on the territory of its reporting date and now has 401 Kreise; datlas loads
-# only the 400 of GEOGRAPHY_VERSION, so Hanau's file (bst-reg-06415, 47,649
-# employees, equal to the gap in every section) is never downloaded.
-# The BA's figures are complete. The entry covers 31 Mar 2026 only: from the
-# 30 Jun 2026 file (due January 2027) the same gap fails check 14 until the
-# geography is updated or Hanau is mapped to its old Kreis.
-SECTOR_SOURCE_DISCREPANCIES: tuple[SectorSourceDiscrepancy, ...] = (
-    SectorSourceDiscrepancy(
-        quarter=date(2026, 3, 31),
-        land_key="06",
-        kreis_key="06435",
-        kreise_below_land=47_649,
-        note_de=(
-            "Hanau ist seit dem 1. Januar 2026 kreisfrei und gehört nicht mehr zum "
-            "Main-Kinzig-Kreis. Die BA weist den Kreis zum 31. März 2026 ohne Hanau "
-            "aus, die Karte zeigt aber noch die Kreisgrenzen vom 31.12.2022 mit Hanau. "
-            "Die 47.649 Beschäftigten in Hanau sind deshalb im Wert für Hessen "
-            "enthalten, aber in keinem Kreis der Karte. Die Zahlen der BA sind "
-            "vollständig."
-        ),
-    ),
-)
+# Reviewed gaps in the BA's own figures (none at present). The Hessen gap of
+# 31 Mar 2026 (47,649) was once listed here as a BA discrepancy; its cause
+# was Hanau becoming kreisfreie Stadt 06415 on 1 Jan 2026. Since ADR 022 each
+# quarter is loaded on the geography of its date, Hanau's file included,
+# and Hessen adds up exactly. Only genuine discrepancies of the source
+# belong here, never a territorial change.
+SECTOR_SOURCE_DISCREPANCIES: tuple[SectorSourceDiscrepancy, ...] = ()
 # Germany includes employees who cannot be assigned to a Land (Gemeindedaten:
 # 2,160 on 30 Jun 2025); the gap may not exceed this share of Germany.
 MAX_UNASSIGNED_SHARE = 1e-4

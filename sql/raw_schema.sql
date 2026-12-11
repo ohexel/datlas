@@ -97,3 +97,41 @@ COMMENT ON TABLE raw.zensus2022_population IS
     'Zensus 2022 table 1000A-1003 (Personen: Alter, 5 Altersklassen), '
     'Gebietsstand 15.05.2022, as delivered (flat CSV). The pipeline uses the '
     'total over all age classes. dl-de/by-2-0. Germany layer.';
+
+-- ---------------------------------------------------------------------------
+-- raw.destatis_gv: Destatis Gemeindeverzeichnis, quarterly extract, as
+-- delivered: one row per Land, Regierungsbezirk, Region, Kreis,
+-- Gemeindeverband and Gemeinde on the territorial date (Gebietsstand) of the
+-- file. Area and population (Fortschreibung on the basis of Zensus 2022) are
+-- given for Gemeinden, as of population_date. Verifies the geography
+-- versions and gives the population of the forecast geography (ADR 022).
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS raw.destatis_gv (
+    source_row_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    territorial_date date NOT NULL,
+    sheet_row integer NOT NULL,
+    record_type text NOT NULL CHECK (record_type IN ('10', '20', '30', '40', '50', '60')),
+    text_code text,
+    level text NOT NULL CHECK (level IN ('lan', 'rb', 'region', 'krs', 'vb', 'gem')),
+    region_key text NOT NULL,
+    ags text,
+    name text NOT NULL,
+    area_km2 text,
+    population text,
+    population_male text,
+    population_female text,
+    population_date date NOT NULL,
+    source_path text NOT NULL,
+    source_sha256 text NOT NULL,
+    source_url text NOT NULL,
+    publisher text NOT NULL,
+    license text NOT NULL,
+    loaded_at_utc timestamp with time zone DEFAULT now() NOT NULL,
+    UNIQUE (territorial_date, level, region_key)
+);
+
+COMMENT ON TABLE raw.destatis_gv IS
+    'Destatis Gemeindeverzeichnis (GV-ISys), quarterly extract "Gemeinden in '
+    'Deutschland nach Fläche, Bevölkerung und Postleitzahl", as delivered. '
+    'region_key: Land 2, RB 3, Region 4, Kreis 5, Gemeindeverband 9, Gemeinde '
+    '12 digits (ARS). Germany layer.';

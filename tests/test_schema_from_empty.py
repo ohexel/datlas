@@ -24,7 +24,7 @@ pytestmark = pytest.mark.integration
 SQL_DIR = Path(__file__).resolve().parents[1] / "sql"
 SCHEMAS = ("raw", "normalized", "analytical")
 CREATED = re.compile(
-    r"^\s*CREATE (?:OR REPLACE )?(TABLE IF NOT EXISTS|VIEW|FUNCTION|INDEX IF NOT EXISTS)"
+    r"^\s*CREATE (?:OR REPLACE )?(TABLE IF NOT EXISTS|VIEW|FUNCTION|(?:UNIQUE )?INDEX IF NOT EXISTS)"
     r" (?:(\w+)\.)?(\w+)",
     re.MULTILINE,
 )
@@ -34,7 +34,7 @@ def _declared() -> dict[str, set[str]]:
     declared: dict[str, set[str]] = {"relation": set(), "function": set(), "index": set()}
     for path in SQL_DIR.glob("*.sql"):
         for kind, schema, name in CREATED.findall(path.read_text(encoding="utf-8")):
-            if kind.startswith("INDEX"):
+            if "INDEX" in kind:
                 declared["index"].add(name)
             elif kind == "FUNCTION":
                 declared["function"].add(f"{schema}.{name}")
@@ -82,7 +82,7 @@ def test_schema_files_build_the_database_from_empty_twice() -> None:
         user=settings.user, password=settings.password, autocommit=True,
     )
     declared = _declared()
-    assert len(declared["relation"]) == 39 and len(declared["function"]) == 24
+    assert len(declared["relation"]) == 41 and len(declared["function"]) == 27
 
     with psycopg.connect(**admin) as connection:
         connection.execute(f'CREATE DATABASE "{scratch}" TEMPLATE template0')

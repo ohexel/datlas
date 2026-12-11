@@ -30,7 +30,7 @@ import tempfile
 import psycopg
 
 from src.database.connection import database_connection
-from src.ingestion.contract import GEOGRAPHY_VERSION, VG250_CONTRACT
+from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION, VG250_2022_12_31
 from src.preview_server import serve_dashboard
 
 
@@ -40,9 +40,9 @@ DASHBOARD_SOURCE = PROJECT_ROOT / "web" / "germany-dashboard"
 PUBLIC_ASSETS = ("index.html", "styles.css", "app.js")
 EXPECTED_LEAD_COUNT = 25
 EXPECTED_COUNTS = {
-    "lan": VG250_CONTRACT.feature_counts["lan"][1],
-    "krs": VG250_CONTRACT.feature_counts["krs"][1],
-    "gem": VG250_CONTRACT.feature_counts["gem"][1],
+    "lan": VG250_2022_12_31.feature_counts["lan"][1],
+    "krs": VG250_2022_12_31.feature_counts["krs"][1],
+    "gem": VG250_2022_12_31.feature_counts["gem"][1],
 }
 TILE_MIN_ZOOM = 4
 TILE_MAX_ZOOM = 10
@@ -181,7 +181,8 @@ FROM analytical.current_sectors
 ORDER BY level, region_key
 """
 SECTOR_STATUSES = frozenset(
-    {"value", "suppressed", "not_reported", "not_computable", "not_published_at_level"}
+    {"value", "suppressed", "not_reported", "not_computable", "not_published_at_level",
+     "territory_changed"}
 )
 
 KREIS_TYPE_QUERY = """
@@ -397,7 +398,7 @@ def collect_sectors(connection: psycopg.Connection) -> dict[str, object] | None:
     return {
         "schema": 1,
         "theme": "sectors",
-        "geography_version": GEOGRAPHY_VERSION,
+        "geography_version": CENSUS_GEOGRAPHY_VERSION,
         "kreis_reference_date": next(iter(dates["krs"])).isoformat(),
         "land_reference_date": next(iter(dates["lan"])).isoformat(),
         "sources": sources,
@@ -420,7 +421,7 @@ def collect_employment(connection: psycopg.Connection) -> dict[str, object] | No
         return None
     reference_dates = {row[2] for row in rows}
     geography_versions = {row[3] for row in rows}
-    if len(reference_dates) != 1 or geography_versions != {GEOGRAPHY_VERSION}:
+    if len(reference_dates) != 1 or geography_versions != {CENSUS_GEOGRAPHY_VERSION}:
         raise ValueError(
             f"employment view mixes {reference_dates} / {geography_versions}"
         )
@@ -447,7 +448,7 @@ def collect_employment(connection: psycopg.Connection) -> dict[str, object] | No
     return {
         "schema": 1,
         "theme": "employment",
-        "geography_version": GEOGRAPHY_VERSION,
+        "geography_version": CENSUS_GEOGRAPHY_VERSION,
         "reference_date": reference_date.isoformat(),
         "source": {
             "title": source[0],
@@ -566,14 +567,14 @@ def export_germany_dashboard(
         values = collect_values(connection)
         employment = collect_employment(connection)
         sectors = collect_sectors(connection)
-        if values["geography_version"] != GEOGRAPHY_VERSION:
+        if values["geography_version"] != CENSUS_GEOGRAPHY_VERSION:
             raise ValueError(
                 f"current run uses {values['geography_version']}, "
-                f"code expects {GEOGRAPHY_VERSION}"
+                f"code expects {CENSUS_GEOGRAPHY_VERSION}"
             )
         tiles = data_dir / str(values["tiles"])
         if rebuild_tiles or not tiles.exists():
-            result.update(build_tiles(connection, tiles, GEOGRAPHY_VERSION))
+            result.update(build_tiles(connection, tiles, CENSUS_GEOGRAPHY_VERSION))
         else:
             result.update({"tiles_built": False, "tiles_bytes": tiles.stat().st_size})
 

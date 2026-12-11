@@ -18,7 +18,7 @@ from psycopg import Connection
 from src.database.connection import database_connection
 from src.database.load import copy_rows
 from src.forecast_key import ForecastKey, ProjectPaths
-from src.ingestion.contract import GEOGRAPHY_VERSION
+from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION
 from src.database.normalize import apply_normalized_schema
 from src.icon_grid_contract import ICON_D2_GRID_CONTRACT
 from src.ingestion.icon_d2_ruc_field import prepare_field
@@ -43,7 +43,7 @@ def apply_forecast_schema(connection: Connection) -> None:
 
 def load_cell_indices(
     connection: Connection,
-    geography_version: str = GEOGRAPHY_VERSION,
+    geography_version: str = CENSUS_GEOGRAPHY_VERSION,
 ) -> np.ndarray:
     """Cell indices in the cell-Gemeinde bridge, ascending."""
     cells = np.array(
@@ -71,7 +71,7 @@ def load_cell_indices(
 
 def partition_complete(
     forecast: ForecastKey,
-    geography_version: str = GEOGRAPHY_VERSION,
+    geography_version: str = CENSUS_GEOGRAPHY_VERSION,
 ) -> bool:
     """True when every Gemeinde has both values for this run and lead time."""
     with database_connection(application_name="datlas_partition_state") as connection:
@@ -93,7 +93,7 @@ def partition_complete(
 
 def newest_complete_run(
     connection: Connection,
-    geography_version: str = GEOGRAPHY_VERSION,
+    geography_version: str = CENSUS_GEOGRAPHY_VERSION,
 ) -> datetime | None:
     """The newest run with all 25 lead times for every Gemeinde, if any."""
     row = connection.execute(
@@ -138,7 +138,7 @@ def process_partition(
     forecast: ForecastKey,
     *,
     paths: ProjectPaths | None = None,
-    geography_version: str = GEOGRAPHY_VERSION,
+    geography_version: str = CENSUS_GEOGRAPHY_VERSION,
 ) -> PartitionResult:
     project_paths = paths if paths is not None else ProjectPaths()
     result = PartitionResult(

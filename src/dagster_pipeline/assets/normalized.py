@@ -8,7 +8,7 @@ from src.dagster_pipeline.assets.raw import (
     RAW_VG250_KEY,
     RAW_ZENSUS2022_POPULATION_KEY,
 )
-from src.ingestion.contract import GEOGRAPHY_VERSION
+from src.ingestion.contract import CENSUS_GEOGRAPHY_VERSION, GEOGRAPHY_VERSIONS
 from src.database.normalize import refresh_hierarchy, refresh_population
 
 
@@ -22,13 +22,16 @@ NORMALIZED_POPULATION_KEY = dg.AssetKey(["normalized", "population"])
     group_name=STATIC_GROUP,
     description=(
         "normalized.land, kreis and gemeinde: VG250 land parts "
-        "(GF = 4) with parent keys, EPSG:3035 geometry and area."
+        "(GF = 4) with parent keys, EPSG:3035 geometry and area, one "
+        "hierarchy per geography version (ADR 022)."
     ),
 )
 def normalized_hierarchy(context: dg.AssetExecutionContext) -> None:
-    summary = refresh_hierarchy()
     context.add_output_metadata(
-        {"geography_version": GEOGRAPHY_VERSION, **asdict(summary)}
+        {
+            geography.version: asdict(refresh_hierarchy(geography.version))
+            for geography in GEOGRAPHY_VERSIONS
+        }
     )
 
 
@@ -44,9 +47,9 @@ def normalized_hierarchy(context: dg.AssetExecutionContext) -> None:
     ),
 )
 def normalized_population(context: dg.AssetExecutionContext) -> None:
-    summary = refresh_population()
+    summary = refresh_population(CENSUS_GEOGRAPHY_VERSION)
     context.add_output_metadata(
-        {"geography_version": GEOGRAPHY_VERSION, **asdict(summary)}
+        {"geography_version": CENSUS_GEOGRAPHY_VERSION, **asdict(summary)}
     )
 
 

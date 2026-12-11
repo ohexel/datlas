@@ -29,6 +29,8 @@ from src.ingestion.contract import BA_REGIONALREPORT_CONTRACT
 FILE_DATE = date(1999, 3, 31)  # no real quarter uses it
 QUARTER_LABELS = ["Mrz. 99", "Dez. 98", "Sep. 98", "Jun. 98", "Mrz. 98"]
 FIXTURE = "fixture-sec"
+FIXTURE_QUARTERS = [date(1998, 3, 31), date(1998, 6, 30), date(1998, 9, 30),
+                    date(1998, 12, 31), date(1999, 3, 31)]
 # Table 2.3 values per position (see the contract's sector_rows).
 KREIS_A = [100, 1, 2, 30, 5, 20, 5, 3, 10, 4, 2, 3, 1, 5, 8, 6, 2, 6, 5, 10, 7, 3, 0, 1, 35, 64]
 KREIS_B = [50, "*", 1, 20, 2, 15, 3, 2, 6, 2, 1, 1, 1, 3, 3, "*", "*", 2, 2, 3, 2, 1, 0, "*", 23, 27]
@@ -57,7 +59,9 @@ def _quarter_header(sheet, labels=QUARTER_LABELS) -> None:
 
 
 def build_regionalreport(path, kreis_key, values, *, berichtsmonat="31. März 1999",
-                         region=None, labels=QUARTER_LABELS, swap_rows=False):
+                         region=None, labels=QUARTER_LABELS, swap_rows=False, older=None):
+    """older: the value of every cell of the four older quarters (e.g. 'x'
+    for a Kreis that did not exist yet, as in Hanau's file for 2026)."""
     workbook = openpyxl.Workbook()
     _imprint(workbook, {
         "Produkt-ID": "709",
@@ -77,7 +81,8 @@ def build_regionalreport(path, kreis_key, values, *, berichtsmonat="31. März 19
         table.cell(row=row_number, column=1, value=code or None)
         table.cell(row=row_number, column=2, value=label)
         for column in range(4, 9):
-            table.cell(row=row_number, column=column, value=values[position])
+            value = values[position] if older is None or column == 4 else older
+            table.cell(row=row_number, column=column, value=value)
         row_number += 1
     table.cell(row=row_number + 1, column=1, value="1) Anteil an der jeweiligen Gesamtsumme")
     totals = workbook.create_sheet("Tabelle 2.1")
@@ -91,7 +96,9 @@ def build_regionalreport(path, kreis_key, values, *, berichtsmonat="31. März 19
         totals.cell(row=row_number, column=1, value=region_label)
         totals.cell(row=row_number + 1, column=1, value="Insgesamt")
         for column in range(4, 9):
-            totals.cell(row=row_number + 1, column=column, value=total)
+            own = region_label.endswith(f"({kreis_key})")
+            value = total if older is None or column == 4 or not own else older
+            totals.cell(row=row_number + 1, column=column, value=value)
         row_number += 2
     workbook.save(path)
     return path
@@ -137,6 +144,57 @@ def test_regionalreport_parser_reads_five_quarters_and_keeps_suppression(tmp_pat
     assert {row.region_label for row in rows if row.table_name == "2.1"} == {
         "Fixkreis (99002)", "Bundesland Fixland", "Deutschland"
     }
+
+
+@pytest.mark.contract
+def test_regionalreport_parser_keeps_not_meaningful_quarters(tmp_path) -> None:
+    """Hanau (06415) became kreisfrei on 1 Jan 2026; its first file marks the
+    four quarters before that 'x' (Nachweis ist nicht sinnvoll). The parser
+    keeps the sign; other text still fails."""
+    rows = read_regionalreport(
+        build_regionalreport(tmp_path / "r.xlsx", "99003", KREIS_A, older="x"), "99003", FILE_DATE
+    )
+    table = [row for row in rows if row.table_name == "2.3" and row.row_code == "Insgesamt"]
+    assert [(row.quarter_date, row.value) for row in table] == [
+        (date(1999, 3, 31), "100"), (date(1998, 12, 31), "x"), (date(1998, 9, 30), "x"),
+        (date(1998, 6, 30), "x"), (date(1998, 3, 31), "x"),
+    ]
+    with pytest.raises(BaSectorContractError, match="unexpected value"):
+        read_regionalreport(
+            build_regionalreport(tmp_path / "s.xlsx", "99003", KREIS_A, older="-"), "99003", FILE_DATE
+        )
+
+
+@pytest.mark.contract
+def test_sector_quarters_go_to_the_geography_of_their_date() -> None:
+    """ADR 022: the 2025 quarters of a file are on the 400 Kreise of 2025
+    (Main-Kinzig still with Hanau), 31 Mar 2026 on the 401 Kreise of 2026; a
+    quarter no version covers is refused, not put on another territory."""
+    from src.database.indicators import sector_quarter_versions
+    from src.ingestion.contract import GeographyNotVerified
+
+    class Rows:
+        def __init__(self, quarters):
+            self.quarters = quarters
+
+        def execute(self, query):
+            return [(q,) for q in self.quarters]
+
+    quarters = [date(2025, 3, 31), date(2025, 6, 30), date(2025, 9, 30), date(2025, 12, 31),
+                date(2026, 3, 31), date(2026, 6, 30), date(2026, 9, 30)]
+    versions = sector_quarter_versions(Rows(quarters))
+    assert [versions[q] for q in quarters] == ["vg250-2025-12-31"] * 4 + ["vg250-2026-01-01"] * 3
+    with pytest.raises(GeographyNotVerified):
+        sector_quarter_versions(Rows([*quarters, date(2026, 12, 31)]))
+
+
+@pytest.mark.contract
+def test_no_territorial_change_is_pinned_as_a_source_discrepancy() -> None:
+    """The Hessen gap of 31 Mar 2026 was Hanau, not the BA: with each quarter
+    on its own geography the list of reviewed discrepancies is empty."""
+    from src.ingestion.contract import SECTOR_SOURCE_DISCREPANCIES
+
+    assert SECTOR_SOURCE_DISCREPANCIES == ()
 
 
 @pytest.mark.contract
@@ -270,8 +328,10 @@ def test_run_sectors_and_sensor_respect_an_active_cooldown(monkeypatch, tmp_path
 def test_sector_totals_accept_only_documented_gaps_and_unassigned_employees() -> None:
     """Rules of check 14 (ba_sector_source_totals), on synthetic rows:
     a reviewed gap between a Land and its Kreise passes only at its documented
-    size (Hessen without Hanau, ADR 020), Germany may exceed the Länder only by
-    employees not assignable to a Land (Gemeindedaten row, ADR 020)."""
+    size (ADR 020), Germany may exceed the Länder only by employees not
+    assignable to a Land (Gemeindedaten row, ADR 020). Without a documented
+    gap, a Land whose Kreise fall short fails: the Hessen case of 31 Mar 2026
+    when Hanau's file is missing (ADR 022)."""
     from src.dagster_pipeline.checks.sectors import evaluate_sector_totals
     from src.ingestion.contract import SectorSourceDiscrepancy
 
@@ -286,6 +346,9 @@ def test_sector_totals_accept_only_documented_gaps_and_unassigned_employees() ->
     assert failures(("kreise_to_land", "06", "total", q, 1060, 1000, 0))            # other size
     assert failures(("kreise_to_land", "07", "total", q, 1050, 1000, 0))            # undocumented Land
     assert failures(("kreise_to_land", "06", "total", date(2025, 12, 31), 1050, 1000, 0))  # other quarter
+    # The contract's own list: Hessen 31 Mar 2026 adds up only with Hanau.
+    assert evaluate_sector_totals([("kreise_to_land", "06", "total", q, 2_768_965, 2_768_965, 0)]).failures == []
+    assert evaluate_sector_totals([("kreise_to_land", "06", "total", q, 2_768_965, 2_721_316, 0)]).failures
 
     germany = ("laender_to_germany", "DG", "total", q)
     assert failures((*germany, 100_000, 99_995, 0)) == []        # 5 unassigned: within 0.01 %
@@ -403,8 +466,8 @@ def test_sector_refresh_and_checks_on_a_fixture_land(tmp_path) -> None:
             upsert_sector_catalogue(connection)
             connection.execute("ANALYZE raw.ba_regionalreport")
             connection.execute(
-                "SELECT * FROM normalized.refresh_ba_sectors(%s, %s)",
-                (FIXTURE, sector_row_indicators()),
+                "SELECT * FROM normalized.refresh_ba_sectors(%s, %s, %s)",
+                (FIXTURE_QUARTERS, [FIXTURE] * len(FIXTURE_QUARTERS), sector_row_indicators()),
             ).fetchall()
             values = {
                 (level, key, code, quarter): (value, status)
@@ -421,7 +484,7 @@ def test_sector_refresh_and_checks_on_a_fixture_land(tmp_path) -> None:
                 "SELECT * FROM normalized.check_ba_sector_identities(%s)", (FILE_DATE,)
             ).fetchall()
             totals = connection.execute(
-                "SELECT * FROM normalized.check_ba_sector_totals(%s, %s)", (FILE_DATE, FIXTURE)
+                "SELECT * FROM normalized.check_ba_sector_totals(%s)", (FILE_DATE,)
             ).fetchall()
 
     quarter = date(1999, 3, 31)
@@ -446,3 +509,210 @@ def test_sector_refresh_and_checks_on_a_fixture_land(tmp_path) -> None:
     groups = {item: (published, summed) for key, item, published, summed, _ in by_comparison["kreise_group_vs_wz"]}
     assert groups["wz_sum_metal_electrical_steel"] == (35, 35)
     assert groups["wz_sum_c"] == (50, 50)
+
+
+@pytest.mark.integration
+def test_sector_refresh_puts_each_quarter_on_its_geography(tmp_path) -> None:
+    """ADR 022 on fixture geographies: 1998 has Kreise 99001 and 99002, 1999
+    adds 99003 (like Hanau in 2026). 99003's file has 'x' for 1998: no rows
+    there, a value for 1999. 'x' for a Kreis the geography has becomes
+    not_reported (source_not_meaningful). A real value for a Kreis outside
+    its quarter's geography stops the refresh. A second refresh moves a
+    quarter's rows to the new version instead of copying them."""
+    import psycopg
+
+    from src.database.connection import database_connection
+    from src.database.load import copy_rows
+    from src.ingestion.ba_sectors import apply_sector_schema
+    from src.database.indicators import sector_row_indicators, upsert_sector_catalogue
+
+    old, new = "fixture-sec-1998", "fixture-sec-1999"
+    reports = {
+        "99001": build_regionalreport(tmp_path / "a.xlsx", "99001", KREIS_A),
+        "99003": build_regionalreport(tmp_path / "c.xlsx", "99003", KREIS_A, older="x"),
+    }
+    square = "SRID=3035;MULTIPOLYGON(((4500000 3200000,4501000 3200000,4501000 3201000,4500000 3201000,4500000 3200000)))"
+    versions = [old] * 4 + [new]
+
+    def refresh(connection, mapping):
+        return connection.execute(
+            "SELECT * FROM normalized.refresh_ba_sectors(%s, %s, %s)",
+            (FIXTURE_QUARTERS, mapping, sector_row_indicators()),
+        ).fetchall()
+
+    def stored(connection):
+        return {
+            (version, key, quarter): (value, status, reason)
+            for version, key, quarter, value, status, reason in connection.execute(
+                """
+                SELECT geography_version, region_key, reference_date, value, value_status, status_reason
+                FROM normalized.indicator_value
+                WHERE level = 'krs' AND indicator_code = 'sector_total'
+                  AND geography_version LIKE 'fixture-sec-%'
+                """
+            )
+        }
+
+    with database_connection(application_name="datlas_sector_test") as connection:
+        with connection.transaction(force_rollback=True):
+            apply_sector_schema(connection)
+            for version, kreise in ((old, ("99001",)), (new, ("99001", "99003"))):
+                connection.execute(
+                    "INSERT INTO normalized.land VALUES (%s,'99','Fixland',%s,2e6,'f')", (version, square)
+                )
+                for kreis in kreise:
+                    connection.execute(
+                        "INSERT INTO normalized.kreis VALUES (%s,%s,'99',%s,'Kreis',NULL,%s,1e6,'f')",
+                        (version, kreis, f"Kreis {kreis}", square),
+                    )
+            copy_rows(connection, schema="raw", table="ba_regionalreport",
+                      columns=REGIONALREPORT_COLUMNS,
+                      rows=(row for key, path in reports.items()
+                            for row in regionalreport_rows(path, key, FILE_DATE)))
+            upsert_sector_catalogue(connection)
+
+            # Everything on the old geography first: 99003 is missing from
+            # it in 1999, where it has a value -> refused.
+            with pytest.raises(psycopg.errors.RaiseException, match="99003 1999-03-31"):
+                with connection.transaction():
+                    refresh(connection, [old] * 5)
+
+            refresh(connection, versions)
+            first = stored(connection)
+            # 'x' where the geography has the Kreis: not_reported, own reason.
+            connection.execute(
+                "INSERT INTO normalized.kreis VALUES (%s,'99003','99','Kreis 99003','Kreis',NULL,%s,1e6,'f')",
+                (old, square),
+            )
+            refresh(connection, versions)
+            second = stored(connection)
+
+    q1998, q1999 = date(1998, 3, 31), date(1999, 3, 31)
+    assert first[(old, "99001", q1998)] == (100.0, "value", None)
+    assert first[(new, "99001", q1999)] == (100.0, "value", None)
+    assert first[(new, "99003", q1999)] == (100.0, "value", None)
+    assert (old, "99003", q1998) not in first
+    # one version per quarter: no copy of 1999 under the old version
+    assert not any(version == old and quarter == q1999 for version, _, quarter in first)
+    assert not any(version == new and quarter < q1999 for version, _, quarter in first)
+    assert second[(old, "99003", q1998)] == (None, "not_reported", "source_not_meaningful")
+
+
+@pytest.mark.contract
+def test_year_on_year_pairs_cross_a_geography_change_only() -> None:
+    from src.database.indicators import year_on_year_version_pairs
+
+    versions = {
+        date(2025, 3, 31): "vg250-2025-12-31", date(2025, 6, 30): "vg250-2025-12-31",
+        date(2025, 12, 31): "vg250-2025-12-31", date(2026, 3, 31): "vg250-2026-01-01",
+        date(2026, 6, 30): "vg250-2026-01-01",
+    }
+    assert year_on_year_version_pairs(versions) == [("vg250-2025-12-31", "vg250-2026-01-01")]
+    assert year_on_year_version_pairs({date(2026, 3, 31): "vg250-2026-01-01"}) == []
+
+
+def _square(x0: int, size: int) -> str:
+    x1, y0, y1 = x0 + size, 3_200_000, 3_200_000 + size
+    return f"SRID=3035;MULTIPOLYGON((({x0} {y0},{x1} {y0},{x1} {y1},{x0} {y1},{x0} {y0})))"
+
+
+@pytest.mark.integration
+def test_year_on_year_change_is_withheld_where_a_kreis_changed_territory(tmp_path) -> None:
+    """ADR 022 WP8 on synthetic data, as Main-Kinzig and Hanau in 2026: the
+    newest quarter (fixture year 2099) lies on another version than the
+    quarter a year earlier. The official (Destatis) areas decide:
+    - 99001: cadastral area +0.3 km² (0.03 %), polygon +1 km² (a VG250
+      survey correction): same territory, keeps its previous-year value;
+    - 99002: cadastral area +1.01 km²: changed;
+    - 99003: new Kreis: changed.
+    Changed Kreise get 'territory_changed', no previous-year value, a note."""
+    from src.database.connection import database_connection
+    from src.database.load import copy_rows
+    from src.ingestion.ba_sectors import apply_sector_schema
+    from src.database.indicators import sector_row_indicators, upsert_sector_catalogue
+
+    old, new = "fixture-sec-2098", "fixture-sec-2099"
+    file_date = date(2099, 3, 31)
+    official_from, official_to = date(2098, 12, 31), date(2099, 3, 31)
+    labels = ["Mrz. 99", "Dez. 98", "Sep. 98", "Jun. 98", "Mrz. 98"]
+    quarters = [date(2098, 3, 31), date(2098, 6, 30), date(2098, 9, 30), date(2098, 12, 31), file_date]
+    reports = {
+        key: build_regionalreport(tmp_path / f"{key}.xlsx", key, KREIS_A,
+                                  berichtsmonat="31. März 2099", labels=labels,
+                                  older="x" if key == "99003" else None)
+        for key in ("99001", "99002", "99003")
+    }
+    # squares of about 1,000 km²
+    geometries = {
+        old: {"99001": _square(4_000_000, 31_623), "99002": _square(4_100_000, 31_623)},
+        new: {"99001": _square(4_000_000, 31_639), "99002": _square(4_100_000, 31_623),
+              "99003": _square(4_200_000, 10_000)},
+    }
+    destatis = {
+        official_from: {"99001": "1000.00", "99002": "1000.00"},
+        official_to: {"99001": "1000.30", "99002": "1001.01", "99003": "100.00"},
+    }
+
+    with database_connection(application_name="datlas_sector_test") as connection:
+        with connection.transaction(force_rollback=True):
+            apply_sector_schema(connection)
+            for version, kreise in geometries.items():
+                connection.execute(
+                    "INSERT INTO normalized.land VALUES (%s,'99','Fixland',%s,2e6,'f')",
+                    (version, _square(4_000_000, 300_000)),
+                )
+                for kreis, geometry in kreise.items():
+                    connection.execute(
+                        "INSERT INTO normalized.kreis VALUES (%s,%s,'99',%s,'Kreis',NULL,%s,1e6,'f')",
+                        (version, kreis, f"Kreis {kreis}", geometry),
+                    )
+            for day, areas in destatis.items():
+                for kreis, area in areas.items():
+                    connection.execute(
+                        """
+                        INSERT INTO raw.destatis_gv (territorial_date, sheet_row, record_type, level,
+                            region_key, ags, name, area_km2, population_date, source_path,
+                            source_sha256, source_url, publisher, license)
+                        VALUES (%s, 1, '60', 'gem', %s, %s, 'Fixgemeinde', %s, %s, 'f', 'f', 'f', 'f', 'f')
+                        """,
+                        (day, f"{kreis}0000000", f"{kreis}000", area, day),
+                    )
+            copy_rows(connection, schema="raw", table="ba_regionalreport",
+                      columns=REGIONALREPORT_COLUMNS,
+                      rows=(row for key, path in reports.items()
+                            for row in regionalreport_rows(path, key, file_date)))
+            upsert_sector_catalogue(connection)
+            connection.execute(
+                "SELECT * FROM normalized.refresh_ba_sectors(%s, %s, %s)",
+                (quarters, [old] * 4 + [new], sector_row_indicators()),
+            ).fetchall()
+            changed = [row[0] for row in connection.execute(
+                "SELECT kreis_key FROM normalized.refresh_kreis_continuity(%s, %s, %s, %s)",
+                (old, new, official_from, official_to),
+            )]
+            geometry_changed = connection.execute(
+                """
+                SELECT geometry_changed_m2 FROM normalized.kreis_continuity
+                WHERE version_from = %s AND version_to = %s AND kreis_key = '99001'
+                """,
+                (old, new),
+            ).fetchone()[0]
+            view = {
+                key: (previous, status, note, version)
+                for key, previous, status, note, version in connection.execute(
+                    """
+                    SELECT region_key, metal_electrical_steel_previous_year,
+                           metal_electrical_steel_previous_year_status, quality_note, geography_version
+                    FROM analytical.current_sectors WHERE level = 'krs'
+                    """
+                )
+            }
+
+    assert changed == ["99002", "99003"]
+    assert geometry_changed > 900_000  # the polygon moved; the territory did not
+    assert set(view) == {"99001", "99002", "99003"}
+    assert view["99001"] == (20.0, "value", None, new)
+    for key in ("99002", "99003"):
+        previous, status, note, version = view[key]
+        assert (previous, status, version) == (None, "territory_changed", new)
+        assert "Kreisgebiet" in note

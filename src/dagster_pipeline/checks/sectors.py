@@ -1,5 +1,7 @@
 """Checks of the sector data against the sources, across levels and against
-the BA Gemeindedaten. All evaluate the newest Regionalreport file date."""
+the BA Gemeindedaten. All evaluate the newest Regionalreport file date; the
+Kreise expected for a date are those of the geography verified for it
+(ADR 022)."""
 
 from collections import Counter
 from dataclasses import dataclass, field
@@ -16,11 +18,11 @@ from src.dagster_pipeline.assets.sectors import (
 from src.ingestion.contract import (
     BA_REGIONALREPORT_CONTRACT,
     BA_WZ_HEFT_CONTRACT,
-    GEOGRAPHY_VERSION,
     LAND_DIVISIONS,
     MAX_UNASSIGNED_SHARE,
     SECTOR_SOURCE_DISCREPANCIES,
     SectorSourceDiscrepancy,
+    geography_for,
 )
 
 
@@ -60,9 +62,10 @@ def ba_sector_source_contract() -> dg.AssetCheckResult:
             """,
             (file_date, file_date, rows_per_file),
         ).fetchone()
+        geography = geography_for(file_date).version
         hierarchy = connection.execute(
             "SELECT COUNT(*) FROM normalized.kreis WHERE geography_version = %s",
-            (GEOGRAPHY_VERSION,),
+            (geography,),
         ).fetchone()[0]
         booklets = dict(
             connection.execute(
@@ -75,7 +78,7 @@ def ba_sector_source_contract() -> dg.AssetCheckResult:
         )
     failures = []
     if kreise != hierarchy or complete != hierarchy:
-        failures.append(f"{kreise} Kreis files, {complete} complete, hierarchy has {hierarchy}")
+        failures.append(f"{kreise} Kreis files, {complete} complete, {geography} has {hierarchy}")
     if land_variants:
         failures.append(f"{land_variants} Land totals differ between Kreis files of one Land")
     expected_regions = set(BA_WZ_HEFT_CONTRACT.regions.values())
@@ -88,12 +91,14 @@ def ba_sector_source_contract() -> dg.AssetCheckResult:
         passed=not failures,
         metadata={
             "file_date": file_date.isoformat(),
+            "geography_version": geography,
             "kreis_files": kreise,
             "wz_booklets": len(booklets),
             "failures": failures,
         },
         description=(
-            "Every Kreis of the hierarchy has one Regionalreport with all rows of "
+            "Every Kreis of the geography verified for the file date has one "
+            "Regionalreport with all rows of "
             "table 2.3 for five quarters (the parser already refuses any other "
             "layout); the Land totals in table 2.1 agree between the Kreis files "
             "of a Land; there is a WZ booklet for each Land and Germany with the "
@@ -201,8 +206,8 @@ def ba_sector_source_totals() -> dg.AssetCheckResult:
     with database_connection(application_name="datlas_sector_check") as connection:
         file_date = _file_date(connection)
         rows = connection.execute(
-            "SELECT * FROM normalized.check_ba_sector_totals(%s, %s)",
-            (file_date, GEOGRAPHY_VERSION),
+            "SELECT * FROM normalized.check_ba_sector_totals(%s)",
+            (file_date,),
         ).fetchall()
     result = evaluate_sector_totals(rows)
     return dg.AssetCheckResult(
@@ -250,27 +255,68 @@ def ba_sector_key_coverage() -> dg.AssetCheckResult:
                 "SELECT level, COUNT(*) FROM analytical.current_sectors GROUP BY 1"
             ).fetchall()
         )
+        current = connection.execute(
+            """
+            SELECT level, MIN(reference_date), array_agg(DISTINCT geography_version)
+            FROM analytical.current_sectors GROUP BY 1
+            """
+        ).fetchall()
+        expected = {"sta": 1}
+        versions = {}
+        for level, day, level_versions in current:
+            versions[level] = level_versions
+            if level in ("krs", "lan"):
+                expected[level] = connection.execute(
+                    f"SELECT COUNT(*) FROM normalized.{'kreis' if level == 'krs' else 'land'} "
+                    "WHERE geography_version = %s",
+                    (geography_for(day).version,),
+                ).fetchone()[0]
+        territory_changed = [
+            f"{key} {name}"
+            for key, name in connection.execute(
+                """
+                SELECT region_key, region_name FROM analytical.current_sectors
+                WHERE metal_electrical_steel_previous_year_status = 'territory_changed'
+                ORDER BY 1
+                """
+            )
+        ]
         names = connection.execute(
             """
             SELECT w.region_key, w.region_name, l.land_name
             FROM (SELECT DISTINCT region_key, region_name FROM raw.ba_wz_heft) AS w
             JOIN normalized.land AS l
-              ON l.land_key = w.region_key AND l.geography_version = %s
+              ON l.land_key = w.region_key
+             AND l.geography_version = (
+                 SELECT MIN(geography_version) FROM analytical.current_sectors WHERE level = 'lan')
             WHERE w.region_name <> l.land_name
-            """,
-            (GEOGRAPHY_VERSION,),
+            """
         ).fetchall()
+    wrong_version = {
+        level: v for level, v in versions.items()
+        if level != "sta" and len(v) != 1
+    }
     return dg.AssetCheckResult(
-        passed=not rows and counts.get("krs") == 400 and counts.get("lan") == 16 and counts.get("sta") == 1,
+        passed=(
+            not rows and not wrong_version
+            and all(counts.get(level) == n for level, n in expected.items())
+            and set(counts) == {"krs", "lan", "sta"}
+        ),
         metadata={
             "regions_per_level": counts,
+            "expected_per_level": expected,
+            "geography_versions": {level: list(v) for level, v in versions.items()},
+            "year_on_year_withheld_territory_changed": territory_changed,
             "without_total": [f"{r[0]} {r[1]} {r[2]}: {r[3]}" for r in rows[:MAX_LISTED]],
             "wz_region_names_differing_from_vg250": [f"{r[0]}: {r[1]} / {r[2]}" for r in names],
         },
         description=(
-            "All 400 Kreise, 16 Länder and Germany have a total for the newest "
-            "quarter. Land names in the WZ booklets that differ from VG250 are "
-            "listed for information."
+            "Every Kreis and Land of the geography verified for the newest "
+            "quarter (401 Kreise from 2026), and Germany, has a total for that "
+            "quarter, all on that one geography. Land names in the WZ booklets "
+            "that differ from VG250 are listed for information, as are the "
+            "Kreise whose territory changed since the previous-year quarter "
+            "(no year-on-year comparison)."
         ),
     )
 
